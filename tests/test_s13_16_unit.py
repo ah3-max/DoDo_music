@@ -7,10 +7,14 @@ tests/test_s13_16_integration.py（B1/B2）。
 接手者可依此檔的模式繼續加案例（檔尾有 TODO 清單）。
 """
 import os
+import sys
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
+from orchestrator.qc.audio import _qc_sync
 from orchestrator.services import music as M
 from orchestrator.services import video as V
 from tests.support_s13_16 import FakeLLM, SAMPLE_VISUAL_STYLE, WF_IMAGE, WF_VIDEO, write_noise_png
@@ -132,9 +136,172 @@ async def test_build_music_dna_uses_llm_when_ok(monkeypatch):
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# TODO（接手者可續加）：
-#   - qc/audio.py run_audio_qc：mock librosa.load/beat_track/chroma_cqt，
-#     測 clipping / silence / passed / deviation_from_anchor（見施作清單 §A3）
-#   - music._arrange_music 的補長次數：建議先抽純函式 _plan_main_repeats() 再測（§A2）
-#   - packaging.run_copy_stage：mock LLM + tmp_path，測 ready/ 檔案落地（§A4）
+# §A3  qc/audio.py — run_audio_qc（_qc_sync）
+#
+# 策略：patch sys.modules['librosa'] 注入 MagicMock；numpy 用真實版本跑計算，
+# 確保 clipping/silence 門檻、key argmax、deviation 公式都真正被走到。
+# async wrapper run_audio_qc 只是 run_in_executor 殼，不含業務邏輯，不另測。
 # ──────────────────────────────────────────────────────────────────────────
+
+def _fake_librosa(y: np.ndarray, sr: int = 44100, bpm: float = 120.0,
+                  key_idx: int = 0, load_raises: bool = False) -> MagicMock:
+    lib = MagicMock()
+    if load_raises:
+        lib.load.side_effect = Exception("load failed")
+    else:
+        lib.load.return_value = (y, sr)
+    lib.beat.beat_track.return_value = (np.array([bpm]), np.array([]))
+    chroma = np.zeros((12, 50))
+    chroma[key_idx, :] = 1.0
+    lib.feature.chroma_cqt.return_value = chroma
+    return lib
+
+
+def _run_qc(y: np.ndarray, anchor_bpm=None, **kw) -> dict:
+    lib = _fake_librosa(y, **kw)
+    with __import__("unittest.mock", fromlist=["patch"]).patch.dict(
+        sys.modules, {"librosa": lib}
+    ):
+        return _qc_sync("/fake/track.wav", anchor_bpm)
+
+
+# clipping / silence / passed
+
+def test_audio_qc_clipping_sets_passed_false():
+    y = np.full(22050, 0.995, dtype=np.float32)   # max > 0.99
+    r = _run_qc(y)
+    assert r["clipping"] is True
+    assert r["silence"] is False
+    assert r["passed"] is False
+
+
+def test_audio_qc_silence_sets_passed_false():
+    y = np.full(22050, 0.005, dtype=np.float32)   # max < 0.01
+    r = _run_qc(y)
+    assert r["silence"] is True
+    assert r["clipping"] is False
+    assert r["passed"] is False
+
+
+def test_audio_qc_normal_amplitude_passes():
+    y = np.full(22050, 0.5, dtype=np.float32)
+    r = _run_qc(y)
+    assert r["passed"] is True
+    assert r["clipping"] is False
+    assert r["silence"] is False
+
+
+# key detection
+
+def test_audio_qc_key_detected_by_chroma_argmax():
+    # key_idx=2 → 'D'
+    r = _run_qc(np.full(22050, 0.5, dtype=np.float32), key_idx=2)
+    assert r["key"] == "D"
+
+
+def test_audio_qc_key_c_sharp():
+    r = _run_qc(np.full(22050, 0.5, dtype=np.float32), key_idx=1)
+    assert r["key"] == "C#"
+
+
+# BPM / deviation
+
+def test_audio_qc_bpm_returned():
+    r = _run_qc(np.full(22050, 0.5, dtype=np.float32), bpm=90.0)
+    assert r["bpm"] == pytest.approx(90.0)
+
+
+def test_audio_qc_deviation_from_anchor_calculated():
+    # bpm=132, anchor=120 → |132-120|/120 = 0.1
+    r = _run_qc(np.full(22050, 0.5, dtype=np.float32), bpm=132.0, anchor_bpm=120.0)
+    assert r["deviation_from_anchor"] == pytest.approx(0.1)
+
+
+def test_audio_qc_no_anchor_bpm_skips_deviation():
+    r = _run_qc(np.full(22050, 0.5, dtype=np.float32), bpm=120.0, anchor_bpm=None)
+    assert r["deviation_from_anchor"] is None
+
+
+def test_audio_qc_anchor_zero_skips_deviation():
+    # anchor=0 時不算 deviation，避免除零（見 qc/audio.py L72 guard）
+    r = _run_qc(np.full(22050, 0.5, dtype=np.float32), bpm=120.0, anchor_bpm=0.0)
+    assert r["deviation_from_anchor"] is None
+
+
+# error paths
+
+def test_audio_qc_load_failure_returns_safe_dict():
+    lib = _fake_librosa(np.zeros(1), load_raises=True)
+    from unittest.mock import patch
+    with patch.dict(sys.modules, {"librosa": lib}):
+        r = _qc_sync("/bad/path.wav", None)
+    assert r["passed"] is False
+    assert r["silence"] is True
+    assert r["bpm"] is None
+    assert r["key"] is None
+
+
+def test_audio_qc_librosa_import_error_returns_safe_dict():
+    # sys.modules[key]=None → import key 拋 ImportError（Python 標準行為）
+    from unittest.mock import patch
+    with patch.dict(sys.modules, {"librosa": None}):
+        r = _qc_sync("/any/path.wav", None)
+    assert r["passed"] is False
+    assert r["bpm"] is None
+    assert r["key"] is None
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# A-2b  music._plan_main_repeats — 補長次數純函式（S-016）
+# ──────────────────────────────────────────────────────────────────────────
+
+def test_plan_main_repeats_math():
+    from orchestrator.services.music import _plan_main_repeats
+    assert _plan_main_repeats(60, 10) == 6
+    assert _plan_main_repeats(60, 10, intro_dur=5, outro_dur=5) == 5     # 50/10
+    assert _plan_main_repeats(60, 7) == 9                                # ceil(60/7)
+    assert _plan_main_repeats(5, 0) == 5                                 # 防除零：anchor→1
+    assert _plan_main_repeats(60, 10, intro_dur=100) == 0                # intro 已超長
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# A-2a  packaging.run_copy_stage — 文案寫檔 + Asset（S-017）
+# ──────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_copy_stage_writes_files_and_asset(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from orchestrator.services import packaging as P
+
+    dna = SimpleNamespace(copy_framework="架構X", mood="calm", references=["lofi"])
+    res = MagicMock()
+    res.scalar_one_or_none.return_value = dna
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=res)
+    job = SimpleNamespace(id="J-0001", title="t", project_dir=str(tmp_path),
+                          length_target_min=60)
+    monkeypatch.setattr(P, "get_llm_client", lambda: FakeLLM(
+        {"文案": '{"title":"標題A","body":"內文","tags":["a","b"],"hashtags":["#x"]}'}))
+
+    assert await P.run_copy_stage(job, db) is True
+    ready = tmp_path / "ready"
+    assert (ready / "title.txt").read_text(encoding="utf-8") == "標題A"
+    assert (ready / "tags.txt").exists() and (ready / "copy.json").exists()
+    db.add.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_copy_stage_returns_false_on_bad_json(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from orchestrator.services import packaging as P
+
+    dna = SimpleNamespace(copy_framework="x", mood="calm", references=[])
+    res = MagicMock()
+    res.scalar_one_or_none.return_value = dna
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=res)
+    job = SimpleNamespace(id="J-0002", title="t", project_dir=str(tmp_path),
+                          length_target_min=60)
+    monkeypatch.setattr(P, "get_llm_client", lambda: FakeLLM({"文案": "這不是 JSON"}))
+
+    assert await P.run_copy_stage(job, db) is False

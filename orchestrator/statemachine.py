@@ -3,9 +3,7 @@
 
 階段：0 選材 → 1 DNA腳本 → 2 生圖選圖 → 3 圖生影片 → 4 音樂製作 → 5 文案 → 6 待上傳
 
-Sprint 1（S-010）：
-  - Stage 0/1 串接真實 service handler（S-012）
-  - Stage 2–6 仍為 stub（S-013 ~ S-017 後續逐步替換）
+Sprint 1：Stage 0~6 皆已接真實 handler（S-012~S-017）；Gate 完整邏輯仍待 S-024。
   - 每階段呼叫前以 can_run 檢查時段
   - 重型階段透過 ResourceGovernor 管理並發
   - 主迴圈 run_job_loop：持續輪詢 queue 狀態任務並推進

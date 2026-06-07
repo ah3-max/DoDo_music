@@ -270,6 +270,17 @@ async def _gen_functional_segment(
         return None
 
 
+def _plan_main_repeats(
+    target_secs: float,
+    anchor_dur: float,
+    intro_dur: float = 0.0,
+    outro_dur: float = 0.0,
+) -> int:
+    """主段（錨點）要重複幾次才補滿 target（扣掉 intro/outro）。"""
+    main_needed = max(0.0, target_secs - intro_dur - outro_dur)
+    return math.ceil(main_needed / max(anchor_dur, 1.0))
+
+
 async def _arrange_music(
     anchor_path: str,
     intro_path: Optional[str],
@@ -313,8 +324,7 @@ async def _arrange_music(
                 outro_dur = 0.0
 
         # 計算主段需要多少次
-        main_needed = max(0.0, target_secs - intro_dur - outro_dur)
-        main_repeats = math.ceil(main_needed / max(anchor_dur, 1.0))
+        main_repeats = _plan_main_repeats(target_secs, anchor_dur, intro_dur, outro_dur)
 
         # 建 concat list
         concat_list = os.path.join(tmp, "music_concat.txt")
