@@ -1,0 +1,400 @@
+"""
+S-015：run_music_stage（前半）— 音樂 DNA 文檔 + 候選生成 + 錨點選定
+S-016：run_music_stage（後半）— 素材家族 + 音樂編排 + 音影合成
+
+兩個 story 合為 stage 4 的單一 handler，以「一次通」的方式跑完。
+
+流程：
+  1. 讀 DNA，製作人 LLM → 音樂 DNA 文檔（music_dna JSON）
+  2. 路由取音樂 workflow + endpoint
+  3. 生 3 個候選 clips
+  4. librosa QC 每個候選；第一個通過者為錨點
+  5. 由錨點 + 同源 DNA 再生 2 個功能段（進場/收尾）→ v1 直接用相同 workflow
+  6. ffmpeg concat 段落（直切）補滿 target_secs
+  7. 取 stage 3 的底片（base_video），ffmpeg 混音成片
+  8. 寫 Asset
+
+注意：
+  - 歌間硬切（D-011），無淡化。
+  - 主旋律段（錨點）重用不限（D-024）；功能段不超過 4 次。
+  - v1 段落數少；完整素材家族在 S-023。
+"""
+import json
+import logging
+import math
+import os
+import tempfile
+import uuid
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from orchestrator.clients.comfy import get_comfy_client
+from orchestrator.clients.llm import get_llm_client
+from orchestrator.models.db import Asset, DnaScript, QcResult, VideoJob
+from orchestrator.qc.audio import run_audio_qc
+from orchestrator.routing import RoutingError, resolve_route
+from orchestrator.utils import parse_llm_json, run_ffmpeg, run_ffprobe
+
+logger = logging.getLogger(__name__)
+
+MUSIC_CANDIDATES = 3
+MAX_FUNC_SEGMENT_REPEATS = 4   # D-024：功能段重用上限
+
+
+async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
+    """Stage 4：S-015 + S-016 合併執行。"""
+
+    # ── 1. 讀 DNA ─────────────────────────────────────────────
+    dna = (await db.execute(
+        select(DnaScript).where(DnaScript.job_id == job.id)
+    )).scalar_one_or_none()
+    if not dna:
+        logger.error("S-015: no DNA for job %s", job.id)
+        return False
+
+    # ── 2. 音樂 DNA 文檔（製作人）──────────────────────────────
+    music_dna = await _build_music_dna(dna, db)
+
+    # ── 3. 路由 ───────────────────────────────────────────────
+    try:
+        route = await resolve_route("music", db)
+    except RoutingError as e:
+        logger.error("S-015: routing error for job %s: %s", job.id, e)
+        return False
+
+    candidates_dir = os.path.join(job.project_dir, "candidates")
+    os.makedirs(candidates_dir, exist_ok=True)
+    comfy = get_comfy_client()
+    music_prompt = _music_dna_to_prompt(music_dna)
+
+    # ── 4. 生候選 + QC + 選錨點 ────────────────────────────────
+    anchor_path: Optional[str] = None
+    anchor_bpm: Optional[float] = None
+    anchor_asset: Optional[Asset] = None
+
+    for i in range(MUSIC_CANDIDATES):
+        overrides = _build_music_overrides(route["workflow_json"], music_prompt)
+        try:
+            paths = await comfy.submit_and_fetch(
+                route["endpoint"], route["workflow_json"], overrides, candidates_dir
+            )
+        except Exception as e:
+            logger.warning("S-015: candidate %d gen failed for job %s: %s", i, job.id, e)
+            continue
+
+        for path in paths:
+            qc_data = await run_audio_qc(path)
+            qc = QcResult(id=str(uuid.uuid4()), **qc_data)
+            db.add(qc)
+            await db.flush()
+
+            asset = Asset(
+                id=str(uuid.uuid4()),
+                job_id=job.id,
+                type="music",
+                variant_index=i,
+                path=path,
+                is_winner=False,
+                qc_result_id=qc.id,
+                status="candidate",
+            )
+            db.add(asset)
+            await db.flush()
+
+            if qc.passed and anchor_path is None:
+                anchor_path = path
+                anchor_bpm = qc.bpm
+                anchor_asset = asset
+
+    await db.commit()
+
+    if not anchor_path:
+        logger.error("S-015: no QC-passing candidate for job %s", job.id)
+        return False
+
+    anchor_asset.is_winner = True
+    anchor_asset.status = "selected"
+    await db.commit()
+    logger.info("S-015 done: job=%s anchor=%s bpm=%.1f", job.id, anchor_path, anchor_bpm or 0)
+
+    # ── 5. 功能段：進場 + 收尾 ────────────────────────────────
+    intro_path = await _gen_functional_segment("intro", music_dna, route, comfy, candidates_dir)
+    outro_path = await _gen_functional_segment("outro", music_dna, route, comfy, candidates_dir)
+
+    # ── 6. 音樂編排：拼接到 target 長度 ────────────────────────
+    target_secs = job.length_target_min * 60
+    music_dir = os.path.join(job.project_dir, "selected")
+    os.makedirs(music_dir, exist_ok=True)
+    full_music_path = os.path.join(music_dir, "music_full.aac")
+
+    ok = await _arrange_music(
+        anchor_path=anchor_path,
+        intro_path=intro_path,
+        outro_path=outro_path,
+        target_secs=target_secs,
+        output_path=full_music_path,
+    )
+    if not ok:
+        logger.error("S-016: music arrangement failed for job %s", job.id)
+        return False
+
+    # ── 7. 音影合成 ───────────────────────────────────────────
+    base_video = (await db.execute(
+        select(Asset).where(
+            Asset.job_id == job.id,
+            Asset.type == "video",
+            Asset.is_winner.is_(True),
+        )
+    )).scalar_one_or_none()
+
+    if not base_video:
+        logger.error("S-016: no base video asset for job %s", job.id)
+        return False
+
+    final_dir = os.path.join(job.project_dir, "selected")
+    final_path = os.path.join(final_dir, "final_with_music.mp4")
+
+    ok = await _mix_audio_video(base_video.path, full_music_path, final_path)
+    if not ok:
+        logger.error("S-016: audio/video mix failed for job %s", job.id)
+        return False
+
+    # 舊底片改為 candidate；新成片標為 winner
+    base_video.is_winner = False
+    base_video.status = "candidate"
+    db.add(Asset(
+        id=str(uuid.uuid4()),
+        job_id=job.id,
+        type="video",
+        variant_index=1,
+        path=final_path,
+        is_winner=True,
+        status="selected",
+    ))
+    await db.commit()
+    logger.info("S-016 done: job=%s final=%s", job.id, final_path)
+    return True
+
+
+# ─────────────────────────────────────────────────
+# 內部 helpers
+# ─────────────────────────────────────────────────
+
+async def _build_music_dna(dna: DnaScript, db: AsyncSession) -> dict:
+    """製作人 LLM：影片 DNA → 音樂 DNA 文檔。"""
+    src = json.dumps({
+        "key": dna.key, "bpm": dna.bpm, "instruments": dna.instruments,
+        "mood": dna.mood, "atmosphere_to_dynamics": dna.atmosphere_to_dynamics,
+    }, ensure_ascii=False, indent=2)
+
+    messages = [{
+        "role": "user",
+        "content": (
+            f"以下是影片 DNA 資訊：\n\n{src}\n\n"
+            "請細化為音樂製作文檔，包含：\n"
+            "melody（旋律描述）、timbre（音色）、dynamics（強弱）、"
+            "texture（織體）、form（曲式：intro/main/outro 各段描述）、"
+            "instrumentation（詳細配器）、tempo_bpm（精確 BPM）、key（調性）。\n"
+            "只輸出 JSON。"
+        ),
+    }]
+    llm = get_llm_client()
+    try:
+        raw = await llm.chat("製作人", messages, db=db)
+        result = parse_llm_json(raw, fallback=None)
+        if result:
+            return result
+    except Exception as e:
+        logger.warning("S-015: music DNA LLM failed: %s", e)
+
+    # Fallback：直接使用影片 DNA
+    return {
+        "key": dna.key or "C major",
+        "tempo_bpm": dna.bpm or 72,
+        "instrumentation": dna.instruments or ["piano"],
+        "mood": dna.mood or "relaxing",
+    }
+
+
+def _music_dna_to_prompt(music_dna: dict) -> str:
+    parts = []
+    if m := music_dna.get("mood"):
+        parts.append(m)
+    if i := music_dna.get("instrumentation"):
+        parts.append(", ".join(i) if isinstance(i, list) else str(i))
+    if k := music_dna.get("key"):
+        parts.append(f"{k} key")
+    if b := music_dna.get("tempo_bpm"):
+        parts.append(f"{b} BPM")
+    if not parts:
+        parts = ["relaxing background music"]
+    return ", ".join(parts)
+
+
+def _build_music_overrides(workflow: dict, prompt: str) -> dict:
+    overrides: dict = {}
+    # 嘗試找文字輸入節點（不同 music workflow 節點名稱各異）
+    for class_type in ("CLIPTextEncode", "TextInput", "StringInput", "PromptInput"):
+        nodes = [nid for nid, n in workflow.items() if n.get("class_type") == class_type]
+        if nodes:
+            overrides[nodes[0]] = {"inputs": {"text": prompt}}
+            break
+    return overrides
+
+
+async def _gen_functional_segment(
+    segment_type: str,
+    music_dna: dict,
+    route: dict,
+    comfy,
+    output_dir: str,
+) -> Optional[str]:
+    """生成進場/收尾功能段；失敗回 None。"""
+    variation = dict(music_dna)
+    if segment_type == "intro":
+        variation["mood"] = "gentle opening, " + variation.get("mood", "")
+    elif segment_type == "outro":
+        variation["mood"] = "gentle closing, " + variation.get("mood", "")
+
+    prompt = _music_dna_to_prompt(variation)
+    overrides = _build_music_overrides(route["workflow_json"], prompt)
+    try:
+        paths = await comfy.submit_and_fetch(
+            route["endpoint"], route["workflow_json"], overrides, output_dir
+        )
+        return paths[0] if paths else None
+    except Exception as e:
+        logger.warning("S-016: %s segment gen failed: %s", segment_type, e)
+        return None
+
+
+async def _arrange_music(
+    anchor_path: str,
+    intro_path: Optional[str],
+    outro_path: Optional[str],
+    target_secs: int,
+    output_path: str,
+) -> bool:
+    """
+    ffmpeg concat 排列音樂段落到 target_secs。
+    段落間直切（D-011），不做淡化。
+    主段（anchor）重用補滿；功能段（intro/outro）各一次。
+    """
+    with tempfile.TemporaryDirectory(prefix="bgmf_music_") as tmp:
+        # 取 anchor 時長
+        rc, stdout, _ = await run_ffprobe(
+            "-v", "quiet", "-print_format", "json", "-show_format", anchor_path,
+        )
+        try:
+            anchor_dur = float(json.loads(stdout)["format"]["duration"])
+        except Exception:
+            anchor_dur = 60.0  # fallback
+
+        intro_dur = 0.0
+        outro_dur = 0.0
+        if intro_path:
+            _, s2, _ = await run_ffprobe(
+                "-v", "quiet", "-print_format", "json", "-show_format", intro_path,
+            )
+            try:
+                intro_dur = float(json.loads(s2)["format"]["duration"])
+            except Exception:
+                intro_dur = 0.0
+
+        if outro_path:
+            _, s3, _ = await run_ffprobe(
+                "-v", "quiet", "-print_format", "json", "-show_format", outro_path,
+            )
+            try:
+                outro_dur = float(json.loads(s3)["format"]["duration"])
+            except Exception:
+                outro_dur = 0.0
+
+        # 計算主段需要多少次
+        main_needed = max(0.0, target_secs - intro_dur - outro_dur)
+        main_repeats = math.ceil(main_needed / max(anchor_dur, 1.0))
+
+        # 建 concat list
+        concat_list = os.path.join(tmp, "music_concat.txt")
+        with open(concat_list, "w") as f:
+            if intro_path and os.path.exists(intro_path):
+                f.write(f"file '{intro_path}'\n")
+            for _ in range(main_repeats):
+                f.write(f"file '{anchor_path}'\n")
+            if outro_path and os.path.exists(outro_path):
+                f.write(f"file '{outro_path}'\n")
+
+        raw_concat = os.path.join(tmp, "music_raw.wav")
+        rc, err = await run_ffmpeg(
+            "-f", "concat", "-safe", "0", "-i", concat_list,
+            "-t", str(target_secs),
+            "-c", "copy",
+            raw_concat,
+        )
+        if rc != 0:
+            # 若 copy 失敗（不同格式），re-encode
+            rc, err = await run_ffmpeg(
+                "-f", "concat", "-safe", "0", "-i", concat_list,
+                "-t", str(target_secs),
+                "-c:a", "pcm_s16le", "-ar", "44100",
+                raw_concat,
+            )
+            if rc != 0:
+                logger.error("S-016 arrange: concat failed: %s", err)
+                return False
+
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        rc, err = await run_ffmpeg(
+            "-i", raw_concat,
+            "-c:a", "aac", "-b:a", "192k",
+            output_path,
+        )
+        if rc != 0:
+            logger.error("S-016 arrange: aac encode failed: %s", err)
+            return False
+
+    return True
+
+
+async def _mix_audio_video(
+    video_path: str,
+    audio_path: str,
+    output_path: str,
+) -> bool:
+    """ffmpeg 音影合成：video + audio → output（音訊頭尾淡入淡出）。"""
+    # 取影片時長做 afade
+    rc, stdout, _ = await run_ffprobe(
+        "-v", "quiet", "-print_format", "json", "-show_format", video_path,
+    )
+    try:
+        vid_dur = float(json.loads(stdout)["format"]["duration"])
+    except Exception:
+        vid_dur = None
+
+    fade_filter = "aformat=sample_fmts=fltp:channel_layouts=stereo"
+    if vid_dur:
+        fade_out = max(0.0, vid_dur - 2.0)
+        fade_filter = (
+            f"afade=t=in:st=0:d=2,afade=t=out:st={fade_out:.2f}:d=2,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo"
+        )
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    rc, err = await run_ffmpeg(
+        "-i", video_path,
+        "-i", audio_path,
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "192k",
+        "-af", fade_filter,
+        "-shortest",
+        output_path,
+        timeout=14400.0,
+    )
+    if rc != 0:
+        logger.error("S-016 mix: ffmpeg failed: %s", err)
+        return False
+    return True

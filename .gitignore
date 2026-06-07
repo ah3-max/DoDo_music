@@ -1,0 +1,21 @@
+# Secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Storage — media files only; structure & library config are tracked
+storage/projects/
+storage/_archive/
+
+# Claude Code local session files
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db

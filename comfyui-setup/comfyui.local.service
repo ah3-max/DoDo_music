@@ -1,0 +1,23 @@
+# ComfyUI systemd service（本機實裝版，路徑 = /home/aiairdp/ComfyUI，D-036）
+# 安裝（需 sudo）：
+#   sudo cp comfyui-setup/comfyui.local.service /etc/systemd/system/comfyui.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now comfyui
+# 啟用前若有手動啟動的 ComfyUI 佔用 8188，先停掉：pkill -f "ComfyUI/main.py"
+
+[Unit]
+Description=ComfyUI Image/Video/Audio Generation Server
+After=network.target
+
+[Service]
+Type=simple
+User=aiairdp
+WorkingDirectory=/home/aiairdp/ComfyUI
+# 獨立 Python 3.12 venv（uv 建立；勿用系統 3.14，D-036）
+ExecStart=/home/aiairdp/ComfyUI/venv/bin/python main.py --listen 0.0.0.0 --port 8188
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

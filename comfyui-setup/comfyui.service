@@ -1,0 +1,24 @@
+# ComfyUI systemd service 範本（S-000 / D-036）
+# 放到 /etc/systemd/system/comfyui.service
+# 調整 User、WorkingDirectory、ExecStart 的路徑後：
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable comfyui
+#   sudo systemctl start comfyui
+
+[Unit]
+Description=ComfyUI Image/Video Generation Server
+After=network.target
+
+[Service]
+Type=simple
+User=aiairdp
+WorkingDirectory=/opt/ComfyUI
+# 使用獨立 Python 3.12 venv（勿用系統 Python 3.14，D-036）
+ExecStart=/opt/ComfyUI/venv/bin/python main.py --listen 0.0.0.0 --port 8188
+Restart=on-failure
+RestartSec=5
+# 開放給區網其他機器連
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

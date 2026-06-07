@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BGM Factory · Render Console</title>
+
+<!--
+  BGM Factory — Render Console
+  Aesthetic direction: "calm instrument panel" (light, precise, organic-warm).
+  Deliberately drops the spec's §7 dark phosphor-terminal language.
+  - Type: Plus Jakarta Sans (UI) + Noto Sans TC (CJK) + JetBrains Mono (IDs / readouts only).
+  - Colour: cool-neutral base; brand green #03873F = primary; brand orange #EC8209 = the
+    single sharp accent, reserved for "actively working right now". Status palette is
+    green=done · orange=running · blue=scheduled · gray=idle/paused · red=needs-attention.
+  - Density: comfortable; flat surfaces, thin borders, near-zero shadow.
+  - IA preserved from the design handbook (8 sections). Queue + Progress are built hi-fi;
+    the remaining six are honest navigable scaffolds.
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+
+<style>
+:root{
+  /* brand — sampled from the emblem */
+  --green:#03873F; --green-dark:#02702F; --green-100:#E7F4EC; --green-050:#F2F9F4;
+  --lime:#70B72F;
+  --orange:#EC8209; --orange-dark:#B45F06; --orange-100:#FDF0DD;
+
+  /* neutrals (cool) */
+  --n0:#FFFFFF; --n50:#F7F9FB; --n100:#EEF2F6; --n200:#E2E8F0; --n300:#CBD5E1;
+  --n400:#94A3B8; --n500:#64748B; --n600:#475569; --n700:#334155; --n900:#0F1B2A;
+
+  /* status */
+  --ok-bg:#DCFCE7; --ok-fg:#15803D;
+  --run-bg:#FDF0DD; --run-fg:#B45F06;
+  --wait-bg:#DBEAFE; --wait-fg:#1E40AF;
+  --idle-bg:#EEF2F6; --idle-fg:#475569;
+  --err-bg:#FEE2E2; --err-fg:#B42318;
+
+  --r-sm:7px; --r-md:10px; --r-lg:14px;
+  --shadow-sm:0 1px 2px rgba(15,27,42,.04),0 2px 6px rgba(15,27,42,.05);
+  --sans:"Plus Jakarta Sans","Noto Sans TC",system-ui,-apple-system,sans-serif;
+  --mono:"JetBrains Mono","Noto Sans TC",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  font-family:var(--sans); color:var(--n900); background:var(--n50);
+  font-size:14px; line-height:1.55; -webkit-font-smoothing:antialiased;
+  font-variant-numeric:tabular-nums;
+}
+.ic{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+
+/* ---------- layout ---------- */
+.app{display:grid;grid-template-columns:244px 1fr;min-height:100vh}
+
+/* sidebar */
+.side{background:var(--n0);border-right:1px solid var(--n200);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:11px;padding:18px 18px 16px}
+.brand-logo{width:34px;height:34px;border-radius:9px;background:#fff;border:1px solid var(--n200);object-fit:contain;padding:3px}
+.brand-txt b{display:block;font-size:15px;font-weight:700;letter-spacing:-.01em;line-height:1.1}
+.brand-txt span{display:block;font-size:11.5px;color:var(--n500);font-family:var(--mono);margin-top:2px}
+.nav{padding:6px 12px;display:flex;flex-direction:column;gap:2px;overflow-y:auto;flex:1}
+.nav-h{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--n400);font-weight:600;padding:14px 10px 6px}
+.nav-i{display:flex;align-items:center;gap:11px;padding:8px 10px;border-radius:var(--r-md);color:var(--n600);
+  background:none;border:0;width:100%;text-align:left;font-family:inherit;font-size:13.5px;font-weight:500;cursor:pointer;
+  transition:background .15s ease,color .15s ease}
+.nav-i .num{font-family:var(--mono);font-size:11px;color:var(--n400);width:18px;transition:color .15s ease}
+.nav-i .ic{width:17px;height:17px;color:var(--n400);transition:color .15s ease}
+.nav-i:hover{background:var(--n100);color:var(--n900)}
+.nav-i:hover .ic,.nav-i:hover .num{color:var(--n600)}
+.nav-i[aria-current="page"]{background:var(--green-100);color:var(--green-dark);font-weight:600}
+.nav-i[aria-current="page"] .ic,.nav-i[aria-current="page"] .num{color:var(--green)}
+.nav-i .pill{margin-left:auto;font-family:var(--mono);font-size:10.5px;background:var(--err-bg);color:var(--err-fg);
+  padding:1px 6px;border-radius:20px;font-weight:500}
+.side-foot{padding:12px 18px;border-top:1px solid var(--n200);display:flex;align-items:center;gap:8px;font-size:12px;color:var(--n500)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);flex:none}
+.dot.live{box-shadow:0 0 0 0 rgba(3,135,63,.35);animation:pulse 2.4s ease-out infinite}
+
+/* main */
+.main{display:flex;flex-direction:column;min-width:0}
+.topbar{position:sticky;top:0;z-index:5;background:rgba(247,249,251,.82);backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--n200);display:flex;align-items:center;gap:14px;padding:11px 28px;min-height:60px}
+.menu-btn{display:none;background:none;border:1px solid var(--n200);border-radius:var(--r-sm);padding:7px;cursor:pointer;color:var(--n700)}
+.tb-live{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--n600);font-weight:500}
+.tb-right{margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.chip{display:flex;flex-direction:column;line-height:1.25;padding:5px 12px;border:1px solid var(--n200);border-radius:var(--r-md);background:var(--n0)}
+.chip .k{font-size:10.5px;color:var(--n500);letter-spacing:.02em}
+.chip .v{font-size:13px;font-weight:600;color:var(--n900)}
+.chip .v.mono{font-weight:500}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;gap:7px;font-family:inherit;font-size:13px;font-weight:600;
+  border-radius:var(--r-md);padding:9px 15px;cursor:pointer;border:1px solid transparent;
+  transition:background .15s ease,border-color .15s ease,transform .08s ease,box-shadow .15s ease}
+.btn .ic{width:16px;height:16px}
+.btn-primary{background:var(--green);color:#fff}
+.btn-primary:hover{background:var(--green-dark)}
+.btn-primary:active{transform:scale(.98)}
+.btn-ghost{background:var(--n0);color:var(--n700);border-color:var(--n200)}
+.btn-ghost:hover{background:var(--n100);border-color:var(--n300)}
+.btn-ghost:active{transform:scale(.98)}
+.btn:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+
+/* icon buttons */
+.ibtn{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:var(--r-sm);
+  background:none;border:1px solid transparent;color:var(--n500);cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.ibtn .ic{width:16px;height:16px}
+.ibtn:hover{background:var(--n100);color:var(--n900);border-color:var(--n200)}
+.ibtn:active{transform:scale(.94)}
+.ibtn:focus-visible{outline:2px solid var(--green);outline-offset:1px}
+.ibtn:disabled{opacity:.35;cursor:not-allowed;background:none;border-color:transparent;color:var(--n400)}
+.ibtn.go{color:var(--green)}
+.ibtn.go:hover{background:var(--green-100);border-color:transparent}
+
+/* content */
+.content{padding:26px 28px 48px;max-width:1180px;width:100%}
+.view{display:none}
+.view.active{display:block;animation:rise .28s ease both}
+.phead{display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
+.phead p{margin:0;color:var(--n500);font-size:13.5px;max-width:62ch}
+.phead .right{margin-left:auto;display:flex;align-items:center;gap:12px}
+.stat{text-align:right}
+.stat .k{font-size:11px;color:var(--n500)}
+.stat .v{font-size:20px;font-weight:700;font-family:var(--mono)}
+
+/* badges */
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:4px 10px;border-radius:20px;white-space:nowrap}
+.badge .bdot{width:6px;height:6px;border-radius:50%;flex:none}
+.badge.ok{background:var(--ok-bg);color:var(--ok-fg)} .badge.ok .bdot{background:var(--ok-fg)}
+.badge.run{background:var(--run-bg);color:var(--run-fg)} .badge.run .bdot{background:var(--orange)}
+.badge.wait{background:var(--wait-bg);color:var(--wait-fg)} .badge.wait .bdot{background:var(--wait-fg)}
+.badge.idle{background:var(--idle-bg);color:var(--idle-fg)} .badge.idle .bdot{background:var(--n400)}
+.badge.err{background:var(--err-bg);color:var(--err-fg)} .badge.err .bdot{background:var(--err-fg)}
+.badge.run .bdot{animation:blink 1.6s ease-in-out infinite}
+
+/* queue rows */
+.qlist{display:flex;flex-direction:column;gap:10px}
+.qrow{display:flex;align-items:center;gap:14px;background:var(--n0);border:1px solid var(--n200);border-radius:var(--r-lg);
+  padding:13px 14px;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s}
+.qrow:hover{background:var(--green-050);border-color:#BFE3CC;box-shadow:var(--shadow-sm)}
+.qrow:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.qrow.is-err{border-color:#FAC9C3}
+.prio{display:flex;flex-direction:column;gap:1px}
+.qmain{flex:1;min-width:0}
+.qtitle{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.qtitle b{font-size:15px;font-weight:600;letter-spacing:-.01em}
+.idchip{font-family:var(--mono);font-size:11px;color:var(--n600);background:var(--n100);border:1px solid var(--n200);
+  padding:1px 7px;border-radius:6px}
+.qmeta{font-size:12.5px;color:var(--n500);margin-top:3px}
+.qmeta .sep{color:var(--n300);margin:0 7px}
+.mini{display:flex;gap:3px;margin-top:9px;max-width:220px}
+.seg{height:4px;flex:1;border-radius:3px;background:var(--n200)}
+.seg.done{background:var(--green)}
+.seg.cur{background:var(--orange)}
+.seg.cur.errc{background:var(--err-fg)}
+.seg.cur:not(.errc){animation:seg 1.8s ease-in-out infinite}
+.qside{display:flex;align-items:center;gap:6px;flex:none}
+.qacts{display:flex;align-items:center;gap:2px;border-left:1px solid var(--n200);padding-left:8px;margin-left:2px}
+.qerr{margin-top:9px;font-size:12px;color:var(--err-fg);display:flex;align-items:center;gap:6px}
+.qerr .ic{width:14px;height:14px}
+
+/* empty state */
+.empty{text-align:center;padding:54px 20px;color:var(--n500)}
+.empty .ic{width:30px;height:30px;color:var(--n300);margin:0 auto 12px}
+.empty b{display:block;color:var(--n700);font-size:15px;margin-bottom:4px}
+
+/* progress view */
+.back{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--n500);background:none;border:0;cursor:pointer;padding:0;margin-bottom:14px;font-family:inherit;font-weight:500}
+.back:hover{color:var(--green)}
+.back .ic{width:15px;height:15px}
+.jobsel{display:inline-flex;align-items:center;gap:9px;background:var(--n0);border:1px solid var(--n200);border-radius:var(--r-md);padding:8px 13px;font-weight:600;font-size:14px}
+.jobsel .idchip{margin:0}
+.jobsel .ic{width:15px;height:15px;color:var(--n400)}
+.card{background:var(--n0);border:1px solid var(--n200);border-radius:var(--r-lg);padding:18px 20px;margin-top:16px}
+.card-h{font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--n500);margin:0 0 14px}
+.jsum{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:14px;color:var(--n600)}
+.jsum b{color:var(--n900);font-weight:600}
+
+/* stepper */
+.steps{display:flex;align-items:flex-start;margin:6px 0 2px;overflow-x:auto;padding-bottom:6px}
+.step{flex:1;min-width:78px;display:flex;flex-direction:column;align-items:center;position:relative;text-align:center}
+.step .line{position:absolute;top:15px;left:-50%;width:100%;height:2px;background:var(--n200);z-index:0}
+.step:first-child .line{display:none}
+.step.done .line,.step.cur .line{background:var(--green)}
+.node{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;position:relative;z-index:1;
+  border:2px solid var(--n300);background:var(--n0);color:var(--n400);font-family:var(--mono);font-size:12px;font-weight:500}
+.node .ic{width:15px;height:15px}
+.step.done .node{background:var(--green);border-color:var(--green);color:#fff}
+.step.cur .node{background:var(--orange);border-color:var(--orange);color:#fff;box-shadow:0 0 0 5px var(--orange-100)}
+.step.cur.errn .node{background:var(--err-fg);border-color:var(--err-fg);box-shadow:0 0 0 5px var(--err-bg)}
+.step .lbl{font-size:11.5px;margin-top:8px;color:var(--n500);line-height:1.3}
+.step.cur .lbl{color:var(--orange-dark);font-weight:600}
+.step.cur.errn .lbl{color:var(--err-fg)}
+.step.done .lbl{color:var(--n700)}
+
+/* candidates */
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.thumb{position:relative;border-radius:var(--r-md);overflow:hidden;border:1px solid var(--n200);aspect-ratio:16/9;
+  background:repeating-linear-gradient(135deg,#EAEEF2,#EAEEF2 9px,#F2F5F8 9px,#F2F5F8 18px);
+  display:flex;align-items:flex-end;padding:8px}
+.thumb .cap{font-family:var(--mono);font-size:11px;color:var(--n500)}
+.thumb.win{border:2px solid var(--green);box-shadow:0 0 0 3px var(--green-100)}
+.thumb.rej{filter:grayscale(.9);opacity:.5}
+.thumb .tag{position:absolute;top:7px;left:7px;font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:20px;display:flex;align-items:center;gap:4px}
+.thumb.win .tag{background:var(--green);color:#fff}
+.thumb.win .tag .ic{width:11px;height:11px;stroke-width:2.5}
+.thumb.rej .tag{background:var(--err-fg);color:#fff}
+.thumb .regen{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:6px;background:rgba(15,27,42,.55);
+  color:#fff;font-size:12px;font-weight:600;opacity:0;transition:opacity .15s}
+.thumb:not(.rej):hover .regen{opacity:1}
+.thumb .regen .ic{width:15px;height:15px}
+.dna{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 22px}
+.dna .row .k{font-size:11px;color:var(--n500);margin-bottom:2px}
+.dna .row .v{font-size:13.5px;font-weight:500}
+.note{font-size:13px;color:var(--n500);background:var(--n50);border:1px dashed var(--n300);border-radius:var(--r-md);padding:14px 16px}
+
+/* scaffold (unbuilt sections) */
+.scaffold{background:var(--n0);border:1px dashed var(--n300);border-radius:var(--r-lg);padding:30px 28px}
+.scaffold .sh{display:flex;align-items:center;gap:11px;margin-bottom:6px}
+.scaffold .sh .ic{width:22px;height:22px;color:var(--green)}
+.scaffold .sh b{font-size:16px;font-weight:600}
+.scaffold>p{margin:0 0 16px;color:var(--n500);font-size:13.5px;max-width:64ch}
+.scaffold ul{margin:0;padding-left:18px;color:var(--n600);font-size:13px}
+.scaffold li{margin:4px 0}
+.tag-soon{font-family:var(--mono);font-size:10.5px;background:var(--orange-100);color:var(--orange-dark);padding:2px 8px;border-radius:20px;font-weight:500;margin-left:auto}
+
+/* flash log line */
+.flash{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(10px);background:var(--n900);color:#fff;
+  font-size:13px;padding:10px 16px;border-radius:var(--r-md);box-shadow:0 8px 24px rgba(15,27,42,.22);opacity:0;pointer-events:none;
+  transition:opacity .2s,transform .2s;display:flex;align-items:center;gap:9px;z-index:50;max-width:90vw}
+.flash.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.flash .ic{width:16px;height:16px;color:var(--lime)}
+.flash .mono{color:#A7F3C8}
+
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(3,135,63,.4)}70%{box-shadow:0 0 0 7px rgba(3,135,63,0)}100%{box-shadow:0 0 0 0 rgba(3,135,63,0)}}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes seg{0%,100%{opacity:1}50%{opacity:.4}}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+@media (max-width:860px){
+  .app{grid-template-columns:1fr}
+  .side{position:fixed;left:0;top:0;width:248px;z-index:30;transform:translateX(-100%);transition:transform .22s ease;box-shadow:0 10px 40px rgba(15,27,42,.18)}
+  .app.nav-open .side{transform:none}
+  .scrim{position:fixed;inset:0;background:rgba(15,27,42,.35);z-index:20;opacity:0;pointer-events:none;transition:opacity .2s}
+  .app.nav-open .scrim{opacity:1;pointer-events:auto}
+  .menu-btn{display:inline-flex}
+  .topbar{padding:11px 16px}
+  .content{padding:20px 16px 40px}
+  .qrow{flex-wrap:wrap}
+  .qside{margin-left:auto}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+
+<!-- icon sprite (Feather-style, MIT) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-list" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="2" y="2.5" width="20" height="19" rx="2.5"/><line x1="7" y1="2.5" x2="7" y2="21.5"/><line x1="17" y1="2.5" x2="17" y2="21.5"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7.2" x2="7" y2="7.2"/><line x1="2" y1="16.8" x2="7" y2="16.8"/><line x1="17" y1="16.8" x2="22" y2="16.8"/><line x1="17" y1="7.2" x2="22" y2="7.2"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9.5" y="9.5" width="5" height="5"/><line x1="9" y1="2" x2="9" y2="5"/><line x1="15" y1="2" x2="15" y2="5"/><line x1="9" y1="19" x2="9" y2="22"/><line x1="15" y1="19" x2="15" y2="22"/><line x1="19" y1="9" x2="22" y2="9"/><line x1="19" y1="15" x2="22" y2="15"/><line x1="2" y1="9" x2="5" y2="9"/><line x1="2" y1="15" x2="5" y2="15"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2"/><polyline points="12 7 12 12 16 14"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5.2L12 2 4 5.2V12c0 6 8 10 8 10z"/><polyline points="8.8 12 11 14.2 15.2 9.6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2.5 2.5 7 12 11.5 21.5 7 12 2.5"/><polyline points="2.5 16.8 12 21.3 21.5 16.8"/><polyline points="2.5 11.9 12 16.4 21.5 11.9"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="17" rx="2"/><line x1="16" y1="2.5" x2="16" y2="6.5"/><line x1="8" y1="2.5" x2="8" y2="6.5"/><line x1="3" y1="10" x2="21" y2="10"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="4.5" width="3.5" height="15" rx="1"/><rect x="14" y="4.5" width="3.5" height="15" rx="1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 4 14 11.5 14 10.5 22 20 10 12.5 10 13 2"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h16.9a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13.5"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+  <symbol id="i-regen" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.9A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.1z"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <div class="scrim" id="scrim"></div>
+
+  <!-- ===================== SIDEBAR ===================== -->
+  <aside class="side">
+    <div class="brand">
+      <img class="brand-logo" src="data:image/jpeg;base64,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" alt="DODO channel 標誌">
+      <div class="brand-txt"><b>BGM Factory</b><span>DODO channel</span></div>
+    </div>
+    <nav class="nav" id="nav" aria-label="主導覽">
+      <div class="nav-h">產線</div>
+      <button class="nav-i" data-view="queue" aria-current="page"><span class="num">01</span><svg class="ic"><use href="#i-list"/></svg>調度佇列</button>
+      <div class="nav-h">監控與資源</div>
+      <button class="nav-i" data-view="hardware"><span class="num">02</span><svg class="ic"><use href="#i-cpu"/></svg>硬體監控</button>
+      <button class="nav-i" data-view="windows"><span class="num">03</span><svg class="ic"><use href="#i-clock"/></svg>時段資源</button>
+      <button class="nav-i" data-view="gates"><span class="num">04</span><svg class="ic"><use href="#i-shield"/></svg>關卡審批<span class="pill">1</span></button>
+      <div class="nav-h">設定</div>
+      <button class="nav-i" data-view="roles"><span class="num">05</span><svg class="ic"><use href="#i-layers"/></svg>角色 / 模型</button>
+      <button class="nav-i" data-view="stoploss"><span class="num">06</span><svg class="ic"><use href="#i-sliders"/></svg>迭代停損</button>
+      <button class="nav-i" data-view="schedule"><span class="num">07</span><svg class="ic"><use href="#i-calendar"/></svg>排程</button>
+    </nav>
+    <div class="side-foot"><span class="dot live"></span>產線運作中 · v1.0</div>
+  </aside>
+
+  <!-- ===================== MAIN ===================== -->
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-btn" id="menuBtn" aria-label="開啟導覽"><svg class="ic"><use href="#i-menu"/></svg></button>
+      <div class="tb-live"><span class="dot live"></span>編排器在線</div>
+      <div class="tb-right">
+        <div class="chip"><span class="k">在線節點</span><span class="v mono">3</span></div>
+        <div class="chip"><span class="k">目前時段</span><span class="v">尖峰</span></div>
+        <div class="chip"><span class="k">下一輪排程</span><span class="v mono">02:00</span></div>
+        <button class="btn btn-primary" id="triggerBtn"><svg class="ic"><use href="#i-zap"/></svg>立即觸發一輪</button>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- ---------- 01 QUEUE ---------- -->
+      <section class="view active" id="view-queue" aria-label="調度佇列">
+        <div class="phead">
+          <div>
+            <h1>調度佇列</h1>
+            <p>製作中與排程中的影片。點任務看製作進度，或調整優先序、暫停、觸發新一輪。</p>
+          </div>
+          <div class="right">
+            <div class="stat"><div class="k">佇列深度</div><div class="v" id="qdepth">5</div></div>
+          </div>
+        </div>
+        <div class="qlist" id="queue-list"></div>
+      </section>
+
+      <!-- ---------- 02 PROGRESS ---------- -->
+      <section class="view" id="view-progress" aria-label="製作進度">
+        <button class="back" id="backBtn"><svg class="ic"><use href="#i-left"/></svg>返回佇列</button>
+        <div class="phead">
+          <div>
+            <h1>製作進度</h1>
+            <p>單支影片在七階段中的位置與選圖結果。</p>
+          </div>
+          <div class="right">
+            <span class="jobsel"><span class="idchip" id="ps-id">J-1042</span><span id="ps-title">晨間爵士</span><svg class="ic"><use href="#i-down"/></svg></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <p class="card-h">目前進度</p>
+          <div class="jsum" id="ps-sum"></div>
+          <div class="steps" id="ps-steps" style="margin-top:18px"></div>
+        </div>
+
+        <div class="card" id="ps-candcard">
+          <p class="card-h" id="ps-candh">生圖選圖 · 候選與冠軍</p>
+          <div id="ps-cand"></div>
+        </div>
+
+        <div class="card">
+          <p class="card-h">DNA 腳本</p>
+          <div class="dna">
+            <div class="row"><div class="k">調性 Key</div><div class="v">C 大調</div></div>
+            <div class="row"><div class="k">速度 BPM</div><div class="v mono">90</div></div>
+            <div class="row"><div class="k">情緒 Mood</div><div class="v">放鬆 · 晨間咖啡廳</div></div>
+            <div class="row"><div class="k">配器</div><div class="v">鋼琴 · 立貝 · 鼓刷 · 顫音琴</div></div>
+            <div class="row"><div class="k">參考曲風</div><div class="v">smooth jazz · bossa nova</div></div>
+            <div class="row"><div class="k">視覺色調</div><div class="v">暖橙晨光 · 低彩淺景深</div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------- scaffold views ---------- -->
+      <section class="view" id="view-hardware" aria-label="硬體監控"></section>
+      <section class="view" id="view-windows" aria-label="時段資源"></section>
+      <section class="view" id="view-gates" aria-label="關卡審批"></section>
+      <section class="view" id="view-roles" aria-label="角色 / 模型"></section>
+      <section class="view" id="view-stoploss" aria-label="迭代停損"></section>
+      <section class="view" id="view-schedule" aria-label="排程"></section>
+
+    </main>
+  </div>
+</div>
+
+<div class="flash" id="flash" role="status" aria-live="polite"></div>
+
+<script>
+// ── constants ─────────────────────────────────────────────────────────────────
+const STAGES = ['選材','DNA 腳本','生圖選圖','圖生影片','音樂製作','文案','待上傳'];
+const STATUS = {
+  render  :{label:'算圖中',     cls:'run'},
+  ready   :{label:'待上傳',     cls:'ok'},
+  queue   :{label:'排隊中',     cls:'idle'},
+  paused  :{label:'暫停',       cls:'idle'},
+  awaiting:{label:'等待審批',   cls:'wait'},
+  error   :{label:'需人工介入', cls:'err'},
+};
+
+// ── state ─────────────────────────────────────────────────────────────────────
+let jobs = [];
+let progressJobId = null;   // 目前進度視圖正在看的 job id
+let pollTimer = null;
+
+// ── DOM shortcuts ─────────────────────────────────────────────────────────────
+const $ = s => document.querySelector(s);
+const fmtLen = m => m % 60 === 0 ? (m/60)+' 小時' : m+' 分';
+const icon = id => `<svg class="ic"><use href="#${id}"/></svg>`;
+
+// ── API helper ────────────────────────────────────────────────────────────────
+async function api(method, path, body){
+  const opts = {method, headers:{'Content-Type':'application/json'}};
+  if(body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  if(!res.ok){
+    const err = await res.json().catch(()=>({error:'unknown'}));
+    throw new Error(err.detail?.message || err.error || res.statusText);
+  }
+  return res.json();
+}
+
+// ── queue data ────────────────────────────────────────────────────────────────
+async function fetchJobs(){
+  try{
+    const { data } = await api('GET', '/api/jobs');
+    jobs = data.map(j=>({
+      id: j.id,
+      title: j.title,
+      len: j.length_target_min,
+      stage: j.stage,
+      status: j.status,
+      priority: j.priority,
+      gate_state: j.gate_state || {},
+      err: j.error_reason || '',
+      project_dir: j.project_dir || '',
+    }));
+    renderQueue();
+    // 進度視圖開著時同步更新
+    if(progressJobId){
+      const j = jobs.find(x=>x.id===progressJobId);
+      if(j) _renderProgressHeader(j);
+    }
+  } catch(e){
+    console.warn('fetchJobs:', e.message);
+  }
+}
+
+// ── queue render ──────────────────────────────────────────────────────────────
+function badge(job){
+  const s = STATUS[job.status] || {label: job.status, cls:'idle'};
+  return `<span class="badge ${s.cls}"><span class="bdot"></span>${s.label}</span>`;
+}
+function mini(job){
+  let html='';
+  for(let i=0;i<7;i++){
+    let c='seg';
+    if(job.status==='ready' || i < job.stage) c+=' done';
+    else if(i === job.stage){
+      c+=' cur';
+      if(job.status==='error') c+=' errc';
+    }
+    html+=`<span class="${c}"></span>`;
+  }
+  return `<div class="mini">${html}</div>`;
+}
+function renderQueue(){
+  const list = $('#queue-list');
+  if(jobs.length===0){
+    list.innerHTML = `<div class="empty">${icon('i-inbox')}<b>目前沒有任務</b>按「立即觸發一輪」開始製作第一支影片。</div>`;
+    $('#qdepth').textContent='0'; return;
+  }
+  list.innerHTML = jobs.map((job, idx)=>{
+    const isReady = job.status==='ready';
+    const stageTxt = isReady ? '7/7 完成' : (job.stage+1)+'/7 '+STAGES[job.stage];
+    const isAwaiting = job.status==='awaiting';
+    return `<div class="qrow ${job.status==='error'?'is-err':''}" data-id="${job.id}" tabindex="0" role="button" aria-label="${job.title} 製作進度">
+      <div class="prio">
+        <button class="ibtn pq" data-act="up"   ${idx===0?'disabled':''} aria-label="上移優先序">${icon('i-up')}</button>
+        <button class="ibtn pq" data-act="down" ${idx===jobs.length-1?'disabled':''} aria-label="下移優先序">${icon('i-down')}</button>
+      </div>
+      <div class="qmain">
+        <div class="qtitle"><b>${job.title}</b><span class="idchip">${job.id}</span></div>
+        <div class="qmeta">${fmtLen(job.len)}<span class="sep">·</span>階段 ${stageTxt}</div>
+        ${mini(job)}
+        ${job.status==='error' ? `<div class="qerr">${icon('i-alert')}${job.err}</div>` : ''}
+      </div>
+      <div class="qside">
+        ${badge(job)}
+        <div class="qacts">
+          ${isReady
+            ? `<button class="ibtn go aq" data-act="folder" aria-label="開啟待上傳資料夾">${icon('i-folder')}</button>`
+            : isAwaiting
+              ? `<button class="ibtn go aq" data-act="view" aria-label="查看審批">${icon('i-shield')}</button>`
+              : job.status==='paused'
+                ? `<button class="ibtn aq" data-act="resume" aria-label="恢復任務">${icon('i-play')}</button>`
+                : `<button class="ibtn aq" data-act="pause"  aria-label="暫停任務">${icon('i-pause')}</button>`}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  $('#qdepth').textContent = jobs.length;
+  updateAwaitingBadge();
+}
+
+// ── queue actions ─────────────────────────────────────────────────────────────
+$('#queue-list').addEventListener('click', async e=>{
+  const aq  = e.target.closest('.aq');
+  const pq  = e.target.closest('.pq');
+  const row = e.target.closest('.qrow');
+  if(!row) return;
+  const id = row.dataset.id;
+  const i  = jobs.findIndex(j=>j.id===id);
+
+  if(pq){
+    e.stopPropagation();
+    const dir = pq.dataset.act;
+    const other = dir==='up' ? i-1 : i+1;
+    if(other < 0 || other >= jobs.length) return;
+    // 交換 priority
+    const pa = jobs[i].priority, pb = jobs[other].priority;
+    try{
+      await Promise.all([
+        api('PATCH', `/api/jobs/${jobs[i].id}`,    {priority: pb}),
+        api('PATCH', `/api/jobs/${jobs[other].id}`, {priority: pa}),
+      ]);
+      flash('已更新優先序', jobs[i].id);
+      await fetchJobs();
+    } catch(e){ flash('更新優先序失敗：'+e.message); }
+    return;
+  }
+
+  if(aq){
+    e.stopPropagation();
+    const act = aq.dataset.act;
+    try{
+      if(act==='pause'){
+        await api('PATCH', `/api/jobs/${id}`, {status:'paused'});
+        flash('已暫停', id);
+      } else if(act==='resume'){
+        await api('PATCH', `/api/jobs/${id}`, {status:'queue'});
+        flash('已恢復', id);
+      } else if(act==='folder'){
+        const dir = jobs[i]?.project_dir || '';
+        flash('待上傳資料夾：'+(dir||id));
+      } else if(act==='view'){
+        openProgress(id);
+        return;
+      }
+      await fetchJobs();
+    } catch(e){ flash('操作失敗：'+e.message); }
+    return;
+  }
+
+  openProgress(id);
+});
+$('#queue-list').addEventListener('keydown', e=>{
+  if((e.key==='Enter'||e.key===' ') && e.target.classList.contains('qrow')){
+    e.preventDefault(); openProgress(e.target.dataset.id);
+  }
+});
+
+// ── trigger a round ───────────────────────────────────────────────────────────
+$('#triggerBtn').addEventListener('click', async ()=>{
+  $('#triggerBtn').disabled = true;
+  try{
+    const { data } = await api('POST', '/api/jobs', {length_target_min: 60});
+    flash('已觸發新一輪，進入選材', data.id);
+    await fetchJobs();
+    switchView('queue');
+  } catch(e){
+    flash('觸發失敗：'+e.message);
+  } finally{
+    $('#triggerBtn').disabled = false;
+  }
+});
+
+// ── progress view ─────────────────────────────────────────────────────────────
+function buildSteps(job){
+  return STAGES.map((name,i)=>{
+    let cls='step', inner=(i+1);
+    const done = job.status==='ready' || i < job.stage;
+    const cur  = i === job.stage && job.status!=='ready';
+    if(done){ cls+=' done'; inner=icon('i-check'); }
+    else if(cur){
+      cls+=' cur';
+      if(job.status==='error') { cls+=' errn'; inner=icon('i-alert'); }
+      else if(job.status==='awaiting') inner=icon('i-shield');
+    }
+    return `<div class="${cls}"><div class="line"></div><div class="node">${inner}</div><div class="lbl">${name}</div></div>`;
+  }).join('');
+}
+
+function buildImageCands(assets){
+  const imgs = assets.filter(a=>a.type==='image');
+  if(!imgs.length) return `<div class="note">尚無圖片候選。</div>`;
+  return `<div class="thumbs">`+imgs.map((a,i)=>{
+    const win = a.is_winner, rej = a.is_rejected;
+    const n = String(i+1).padStart(2,'0');
+    let tag='';
+    if(win) tag=`<span class="tag">${icon('i-check')}冠軍</span>`;
+    else if(rej) tag=`<span class="tag">${icon('i-x')}淘汰</span>`;
+    const regen = rej ? '' : `<div class="regen">${icon('i-regen')}重生此張</div>`;
+    return `<div class="thumb ${win?'win':''} ${rej?'rej':''}">${tag}<span class="cap">candidate ${n}</span>${regen}</div>`;
+  }).join('')+`</div>`;
+}
+
+function _renderProgressHeader(job){
+  $('#ps-id').textContent    = job.id;
+  $('#ps-title').textContent = job.title;
+  const isReady = job.status==='ready';
+  const stageTxt = isReady ? '7/7 · 完成待上傳' : (job.stage+1)+'/7 · '+STAGES[job.stage];
+  $('#ps-sum').innerHTML =
+    `<b>${job.title}</b><span>${fmtLen(job.len)}</span>${badge(job)}`+
+    `<span style="color:var(--n400)">階段 ${stageTxt}</span>`+
+    (job.status==='error'  ? `<span class="qerr" style="margin-top:0">${icon('i-alert')}${job.err}</span>` : '')+
+    (job.status==='awaiting' ? _buildGateActions(job) : '');
+  $('#ps-steps').innerHTML = buildSteps(job);
+}
+
+function _pendingGate(job){
+  const gs = job.gate_state || {};
+  return Object.entries(gs).find(([,v])=>v==='pending')?.[0] || null;
+}
+
+function _buildGateActions(job){
+  const gate = _pendingGate(job);
+  if(!gate) return '';
+  const GATE_LABELS = {dna:'DNA 腳本審核', img:'選圖審核', music:'音樂審核', upload:'上傳前審核'};
+  return `<span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
+    <span style="font-size:12.5px;color:var(--wait-fg);">${icon('i-shield')} 等待審批：${GATE_LABELS[gate]||gate}</span>
+    <button class="btn btn-primary" style="padding:6px 12px;font-size:12px" data-gate="${gate}" data-gate-act="approve" data-jobid="${job.id}">通過</button>
+    <button class="btn btn-ghost"   style="padding:6px 12px;font-size:12px" data-gate="${gate}" data-gate-act="reject"  data-jobid="${job.id}">退回重做</button>
+  </span>`;
+}
+
+// gate approve/reject 事件委派
+$('#ps-sum').addEventListener('click', async e=>{
+  const btn = e.target.closest('[data-gate-act]');
+  if(!btn) return;
+  const { gate, gateAct, jobid } = btn.dataset;
+  try{
+    await api('POST', `/api/jobs/${jobid}/gate/${gate}/${gateAct}`, {});
+    flash(gateAct==='approve' ? '已通過審核' : '已退回重做', jobid);
+    await fetchJobs();
+    const updated = jobs.find(j=>j.id===jobid);
+    if(updated) _renderProgressHeader(updated);
+  } catch(e){ flash('操作失敗：'+e.message); }
+});
+
+async function openProgress(id){
+  progressJobId = id;
+  const job = jobs.find(j=>j.id===id) || {id, title:id, len:60, stage:0, status:'queue', gate_state:{}};
+  _renderProgressHeader(job);
+  switchView('progress');
+
+  // 非同步取 assets
+  try{
+    const { data: assets } = await api('GET', `/api/jobs/${id}/assets`);
+    const imgs = assets.filter(a=>a.type==='image');
+    if(job.stage >= 2 || job.status==='ready'){
+      const winner = imgs.find(a=>a.is_winner);
+      $('#ps-candcard').style.display='';
+      $('#ps-candh').textContent = imgs.length
+        ? `生圖選圖 · ${imgs.length} 張候選${winner ? ' — 已選定冠軍' : ''}`
+        : '生圖選圖';
+      $('#ps-cand').innerHTML = imgs.length
+        ? buildImageCands(assets)
+        : `<div class="note">正在生成候選圖片⋯</div>`;
+    } else {
+      $('#ps-candcard').style.display='';
+      $('#ps-candh').textContent='生圖選圖';
+      $('#ps-cand').innerHTML = `<div class="note">此任務尚未進入「生圖選圖」階段，目前在 <b>${STAGES[job.stage] || '?'}</b>。</div>`;
+    }
+  } catch(e){
+    console.warn('fetchAssets:', e.message);
+  }
+}
+
+$('#backBtn').addEventListener('click', ()=>{ progressJobId=null; switchView('queue'); });
+
+// ── scaffolds ─────────────────────────────────────────────────────────────────
+const SCAFFOLDS = {
+  hardware:{icon:'i-cpu',      title:'硬體監控',   desc:'GPU / CPU / VRAM / 溫度的即時讀數與趨勢。資料由後端低頻取樣後彙整，前端只取已彙整結果（不增加工作站負擔）。', items:['GPU0 / GPU1 算力與 VRAM、CPU、溫度的趨勢圖（30分 / 小時 / 天 / 週 / 月可切換、範圍可設）','即時讀數卡與使用率（<65% 綠、65–85% 橙、>85% 紅）','低頻輪詢更新（每 5–10 秒取一次彙整結果）']},
+  windows :{icon:'i-clock',    title:'時段資源',   desc:'尖峰 / 中間 / 離峰三段時段窗，綁定可使用的任務級別（CPU 輕量 / GPU 互動 / GPU 重型）。', items:['三列起訖時間選擇器 + 三個級別勾選框','「目前時段」即時標示','即時生效、無送出按鈕（離峰仍須允許 CPU 輕量）']},
+  gates   :{icon:'i-shield',   title:'關卡審批',   desc:'四道 Gate 的開關與待審批項目。每關三模式：關閉 / 手動審批 / 自動判定；「上傳前」固定為手動。', items:['4 個 Gate 三模式切換（關閉灰 / 手動橙 / 自動綠）','待審批列表 + 通過 / 退回 動作','空狀態：目前沒有待審批項目']},
+  roles   :{icon:'i-layers',   title:'角色 / 模型', desc:'三層登錄表：角色 → 供應商 → 模型，以及供應商與金鑰管理。換模型 / 分機只改表，主流程零改動。', items:['角色表（趨勢分析師 / 製作人 / 評審 / 提示詞工程師 / 文案）','供應商表（名稱 / 端點 / 金鑰 / 模型清單）','換供應商時模型自動設為該供應商首個']},
+  stoploss:{icon:'i-sliders',  title:'迭代停損',   desc:'每個自迭代迴圈設定最多次數與最多時間，避免反覆生成無限佔用共用 GPU。', items:['每迴圈兩個 slider（次數 1–20、時間 1–90 分）','拖動即時更新右側讀數','超過上限自動停止並標記任務']},
+  schedule:{icon:'i-calendar', title:'排程',       desc:'自動排程開關、每日起跑時間、下一輪顯示與動作紀錄。', items:['啟用 toggle + 每日起跑時間（預設 02:00）','下一輪時間與目前時段顯示','動作紀錄 log（反向時序）']}
+};
+function renderScaffold(key){
+  const s = SCAFFOLDS[key];
+  $('#view-'+key).innerHTML = `<div class="scaffold">
+    <div class="sh">${icon(s.icon)}<b>${s.title}</b><span class="tag-soon">待建置</span></div>
+    <p>${s.desc}</p>
+    <ul>${s.items.map(item=>`<li>${item}</li>`).join('')}</ul>
+  </div>`;
+}
+Object.keys(SCAFFOLDS).forEach(renderScaffold);
+
+// ── nav / view switching ──────────────────────────────────────────────────────
+const TITLES = {queue:'調度佇列',progress:'製作進度',hardware:'硬體監控',windows:'時段資源',gates:'關卡審批',roles:'角色／模型',stoploss:'迭代停損',schedule:'排程'};
+function switchView(key){
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+  $('#view-'+key).classList.add('active');
+  document.querySelectorAll('.nav-i').forEach(n=>n.removeAttribute('aria-current'));
+  const navKey = key==='progress' ? 'queue' : key;
+  const nav = document.querySelector(`.nav-i[data-view="${navKey}"]`);
+  if(nav) nav.setAttribute('aria-current','page');
+  document.title = (TITLES[key]||key)+' · BGM Factory';
+  try{ localStorage.setItem('bgm-view', key); }catch(_){}
+  $('#app').classList.remove('nav-open');
+  window.scrollTo(0,0);
+}
+$('#nav').addEventListener('click', e=>{
+  const b = e.target.closest('.nav-i'); if(!b) return;
+  switchView(b.dataset.view);
+});
+
+// ── mobile drawer ─────────────────────────────────────────────────────────────
+$('#menuBtn').addEventListener('click', ()=>$('#app').classList.toggle('nav-open'));
+$('#scrim').addEventListener('click',  ()=>$('#app').classList.remove('nav-open'));
+
+// ── flash ─────────────────────────────────────────────────────────────────────
+let flashT;
+function flash(msg, code){
+  const f = $('#flash');
+  f.innerHTML = icon('i-check')+msg+(code ? ` <span class="mono">${code}</span>` : '');
+  f.classList.add('show');
+  clearTimeout(flashT); flashT = setTimeout(()=>f.classList.remove('show'), 2600);
+}
+
+// ── polling ───────────────────────────────────────────────────────────────────
+function startPolling(){
+  fetchJobs();
+  pollTimer = setInterval(fetchJobs, 5000);
+}
+
+// ── awaiting count badge on gate nav item ─────────────────────────────────────
+function updateAwaitingBadge(){
+  const count = jobs.filter(j=>j.status==='awaiting').length;
+  const pill = document.querySelector('.nav-i[data-view="gates"] .pill');
+  if(pill) pill.textContent = count > 0 ? count : '';
+}
+
+// ── init ──────────────────────────────────────────────────────────────────────
+let start = 'queue';
+try{ const s = localStorage.getItem('bgm-view'); if(s && TITLES[s]) start = s; }catch(_){}
+switchView(start);
+startPolling();
+</script>
+</body>
+</html>

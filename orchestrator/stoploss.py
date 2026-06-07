@@ -1,0 +1,101 @@
+"""
+迭代停損控制（S-007 骨架 / D-014）。
+
+每個迴圈（selection / nurturing / qc）有最多次數 + 最多時間兩種停損。
+任一達上限即停止並標需人工介入。
+
+完整與 Dashboard 整合在 S-025；此處提供核心計數邏輯。
+"""
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Dict, Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from orchestrator.models.db import StoplossConfig
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class LoopState:
+    loop_type: str
+    iterations: int = 0
+    started_at: Optional[datetime] = None
+
+    def start(self):
+        if self.started_at is None:
+            self.started_at = datetime.now(timezone.utc)
+        self.iterations += 1
+
+    def elapsed_minutes(self) -> float:
+        if self.started_at is None:
+            return 0.0
+        delta = datetime.now(timezone.utc) - self.started_at
+        return delta.total_seconds() / 60.0
+
+
+class StoplossManager:
+    def __init__(self):
+        self._states: Dict[str, LoopState] = {}
+
+    def get_state(self, job_id: str, loop_type: str) -> LoopState:
+        key = f"{job_id}:{loop_type}"
+        if key not in self._states:
+            self._states[key] = LoopState(loop_type=loop_type)
+        return self._states[key]
+
+    def reset(self, job_id: str, loop_type: str):
+        key = f"{job_id}:{loop_type}"
+        self._states.pop(key, None)
+
+    async def check(
+        self, job_id: str, loop_type: str, db: AsyncSession
+    ) -> bool:
+        """
+        呼叫前先呼叫 tick() 增加計數。
+        回傳 True = 可繼續；False = 已超限，需停損。
+        """
+        result = await db.execute(
+            select(StoplossConfig).where(StoplossConfig.loop_type == loop_type)
+        )
+        cfg = result.scalar_one_or_none()
+        if not cfg:
+            return True  # 沒設定 = 無限制
+
+        state = self.get_state(job_id, loop_type)
+
+        if state.iterations >= cfg.max_iterations:
+            logger.warning(
+                "Stoploss: job=%s loop=%s reached max iterations %d",
+                job_id, loop_type, cfg.max_iterations,
+            )
+            return False
+
+        if state.elapsed_minutes() >= cfg.max_minutes:
+            logger.warning(
+                "Stoploss: job=%s loop=%s exceeded max time %d min",
+                job_id, loop_type, cfg.max_minutes,
+            )
+            return False
+
+        return True
+
+    def tick(self, job_id: str, loop_type: str):
+        """每次迭代開始前呼叫，累計計數。"""
+        state = self.get_state(job_id, loop_type)
+        state.start()
+        logger.debug("Stoploss tick: job=%s loop=%s iter=%d",
+                     job_id, loop_type, state.iterations)
+
+
+_stoploss_manager: Optional[StoplossManager] = None
+
+
+def get_stoploss_manager() -> StoplossManager:
+    global _stoploss_manager
+    if _stoploss_manager is None:
+        _stoploss_manager = StoplossManager()
+    return _stoploss_manager
