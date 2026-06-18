@@ -278,6 +278,7 @@ async def test_copy_stage_writes_files_and_asset(tmp_path, monkeypatch):
     res.scalar_one_or_none.return_value = dna
     db = AsyncMock()
     db.execute = AsyncMock(return_value=res)
+    db.add = MagicMock()        # 同步：避免 AsyncMock 讓 db.add(...) 變未 await 的 coroutine
     job = SimpleNamespace(id="J-0001", title="t", project_dir=str(tmp_path),
                           length_target_min=60)
     monkeypatch.setattr(P, "get_llm_client", lambda: FakeLLM(

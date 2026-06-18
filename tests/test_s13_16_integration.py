@@ -23,7 +23,7 @@ import shutil
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from orchestrator.models.db import Asset, Base
@@ -46,14 +46,17 @@ pytestmark = pytest.mark.skipif(
 
 @pytest_asyncio.fixture
 async def db():
-    """每個測試一個乾淨 schema。
+    """每個測試一個全新乾淨 schema。
 
-    NOTE: 若同一 DB 被重複用，PG 的 ENUM 型別可能殘留導致 create_all 報 'type exists'。
-    建議用「每次測試新建的丟棄式 DB」或測完 DROP TYPE。最穩的是每跑一輪換一個 throwaway DB。
+    用 `DROP SCHEMA public CASCADE` 重建，而非 `Base.metadata.drop_all`：
+    後者會因 video_job ↔ dna_script 的**循環 FK** 無法排序而炸
+    （dev-log 2026-06-06 G2 記過的 sort cycle）；CASCADE 也一併清掉殘留的
+    ENUM 型別，避免重跑時 create_all 報 'type already exists'。
     """
     engine = create_async_engine(TEST_DB)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+        await conn.execute(text("DROP SCHEMA public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
     Session = async_sessionmaker(engine, expire_on_commit=False)
     async with Session() as s:
