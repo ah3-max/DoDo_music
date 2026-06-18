@@ -1,0 +1,37 @@
+{
+  "_comment": "PLACEHOLDER — 非可用 workflow。下載 Qwen-Image 後，在 ComfyUI 載官方範本→換模型→Save(API Format)→覆蓋本檔並移除 .PLACEHOLDER 與所有 __FILL_AFTER_DOWNLOAD__。主流程必含節點：CLIPTextEncode(正向) + KSampler。",
+  "4": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": { "ckpt_name": "__FILL_AFTER_DOWNLOAD__" }
+  },
+  "6": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "", "clip": ["4", 1] },
+    "_note": "service 會把生圖 prompt 塞進這裡的 inputs.text"
+  },
+  "7": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "low quality, watermark", "clip": ["4", 1] }
+  },
+  "5": {
+    "class_type": "EmptyLatentImage",
+    "inputs": { "width": 1280, "height": 720, "batch_size": 1 }
+  },
+  "3": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 0, "steps": 20, "cfg": 4.0, "sampler_name": "euler",
+      "scheduler": "normal", "denoise": 1.0,
+      "model": ["4", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]
+    },
+    "_note": "service 會把 seed 塞進這裡的 inputs.seed（每候選不同 seed）"
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": { "samples": ["3", 0], "vae": ["4", 2] }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "bgm_image", "images": ["8", 0] }
+  }
+}

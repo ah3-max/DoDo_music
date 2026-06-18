@@ -1,0 +1,33 @@
+{
+  "_comment": "產線 seed 清單。scripts/seed_routes.py 讀本檔，逐筆登入 comfy_workflow + routing_rule。下載模型並匯出真 workflow 後，把 file 改成去掉 .PLACEHOLDER 的真檔名再跑。endpoint 多機時可各自不同。",
+  "comfy_endpoint_default": "http://192.168.1.216:8188",
+  "routes": [
+    {
+      "name": "qwen_image_v1",
+      "task_type": "image",
+      "file": "image/qwen_image.PLACEHOLDER.json",
+      "model_length_secs": 0,
+      "genre": null,
+      "priority": 0,
+      "description": "Qwen-Image 咖啡廳場景生圖（首選，研究 §1）"
+    },
+    {
+      "name": "ltx_i2v_v1",
+      "task_type": "video",
+      "file": "video/ltx_i2v.PLACEHOLDER.json",
+      "model_length_secs": 10,
+      "genre": null,
+      "priority": 0,
+      "description": "LTX-Video 2.3 圖生影片、首尾幀可循環（首選，研究 §2）"
+    },
+    {
+      "name": "ace_step_v1",
+      "task_type": "music",
+      "file": "music/ace_step.PLACEHOLDER.json",
+      "model_length_secs": 600,
+      "genre": null,
+      "priority": 0,
+      "description": "ACE-Step 1.5 XL 音樂生成、單次≤10分鐘（首選，研究 §3）"
+    }
+  ]
+}

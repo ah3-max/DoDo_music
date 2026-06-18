@@ -1,0 +1,32 @@
+{
+  "_comment": "PLACEHOLDER — 非可用 workflow。下載 ACE-Step 1.5 XL 後，在 ComfyUI 載 ACE-Step 範本→換模型→Save(API Format)→覆蓋本檔並移除 .PLACEHOLDER 與 __FILL_AFTER_DOWNLOAD__。主流程必含節點：CLIPTextEncode/TextInput/StringInput/PromptInput 任一（service 把 music prompt 塞進去）。單次最長 ~10 分鐘=600 秒(model_length_secs)。",
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": { "ckpt_name": "__FILL_AFTER_DOWNLOAD__" }
+  },
+  "2": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "lofi jazz cafe background music, calm, instrumental", "clip": ["1", 1] },
+    "_note": "service 的 _build_music_overrides 會把 music prompt 塞進這裡（class_type 在 CLIPTextEncode/TextInput/StringInput/PromptInput 之一即可）"
+  },
+  "3": {
+    "class_type": "EmptyAceStepLatentAudio",
+    "inputs": { "seconds": 120, "batch_size": 1 }
+  },
+  "4": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 0, "steps": 8, "cfg": 5.0, "sampler_name": "euler",
+      "scheduler": "normal", "denoise": 1.0,
+      "model": ["1", 0], "positive": ["2", 0], "negative": ["2", 0], "latent_image": ["3", 0]
+    }
+  },
+  "5": {
+    "class_type": "VAEDecodeAudio",
+    "inputs": { "samples": ["4", 0], "vae": ["1", 2] }
+  },
+  "6": {
+    "class_type": "SaveAudioMP3",
+    "inputs": { "filename_prefix": "bgm_music", "audio": ["5", 0] }
+  }
+}

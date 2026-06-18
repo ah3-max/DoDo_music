@@ -19,3 +19,5 @@
 | 2026-06-06 | [sprint1-S010-012-修補驗收回填](2026-06-06_sprint1-S010-012-修補驗收回填.md) | F1~F6 程式碼完成後的合規檢查：補 F2 真測試（G1）、migration 0002 對真實 PG 驗證+dev-log（G2）、測試小瑕疵（G3） |
 | 2026-06-07 | [sprint1-S013-018-測試與驗收回填施作清單](2026-06-07_sprint1-S013-018-測試與驗收回填施作清單.md) | S-013~018 六個 stage handler 的 A 單元測試 / B mock-ComfyUI 整合測試 / C 驗收回填+維護性紀錄；含必修缺陷 D1（music.py 一跑就炸）與 D2~D9 追蹤項，可直接接手 |
 | 2026-06-07 | [sprint1-收尾-接手執行清單](2026-06-07_sprint1-收尾-接手執行清單.md) | 給接手者執行的收尾清單：🟢 跑 B1 整合（throwaway PG 指令）＋ 補 A 組剩兩塊（packaging / arrange）；🟡 D8/D9 清理＋D2/D3/D6/D7 併入 Sprint 2 story；附「真端到端為何還不能跑」的 ComfyUI/seed/LM Studio 前置分析與查驗指令 |
+| 2026-06-16 | [sprint1-收尾-環境查驗紀錄與真跑前置](2026-06-16_sprint1-收尾-環境查驗紀錄與真跑前置.md) | §C 三項前置實跑結果：ComfyUI 活著但**無任何模型權重**（最大阻斷）、LM Studio 活+角色已登可用、路由表空；含 E1（預設推理模型恐污染 JSON）/E2 追蹤項與可重跑查驗指令 |
+| 2026-06-16 | [模型下載與產線seed操作說明](2026-06-16_模型下載與產線seed操作說明.md) | 本機＝ComfyUI 機器(1.4TB可用)；研究首選三件套(Qwen-Image/LTX-2.3/ACE-Step 1.5 XL)下載清單+資料夾對應+匯出 workflow→`scripts/seed_routes.py` 登路由表全流程；附「我做 vs 你做」評估 |

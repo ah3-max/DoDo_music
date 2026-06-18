@@ -1,0 +1,42 @@
+{
+  "_comment": "PLACEHOLDER — 非可用 workflow。下載 LTX-Video(LTX-2.3) 後，在 ComfyUI 載 i2v 範本→換模型→Save(API Format)→覆蓋本檔並移除 .PLACEHOLDER 與 __FILL_AFTER_DOWNLOAD__。主流程必含節點：LoadImage（service 把冠軍圖檔名塞進去）。運鏡小幅、構圖固定，但元素(雪/雨/燭火/蒸氣)要可循環移動(D-022)；首尾幀相似度由 service 把關(FR-032)。",
+  "10": {
+    "class_type": "LoadImage",
+    "inputs": { "image": "__FILL_AFTER_UPLOAD__" },
+    "_note": "service 會把上傳到 ComfyUI 的冠軍圖檔名塞進 inputs.image"
+  },
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": { "ckpt_name": "__FILL_AFTER_DOWNLOAD__" }
+  },
+  "2": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "subtle looping motion, fixed composition", "clip": ["1", 1] }
+  },
+  "11": {
+    "class_type": "SVD_img2vid_Conditioning",
+    "inputs": {
+      "width": 1280, "height": 720, "video_frames": 121, "fps": 24,
+      "motion_bucket_id": 60, "augmentation_level": 0.0,
+      "clip_vision": ["1", 3], "init_image": ["10", 0], "vae": ["1", 2]
+    },
+    "_note": "佔位用 SVD 節點示意 i2v；真用 LTX 時換成 LTX i2v 節點群，但務必保留 LoadImage(id 10) 供 service 注入"
+  },
+  "12": {
+    "class_type": "KSampler",
+    "inputs": {
+      "seed": 0, "steps": 20, "cfg": 3.0, "sampler_name": "euler",
+      "scheduler": "normal", "denoise": 1.0,
+      "model": ["1", 0], "positive": ["11", 0], "negative": ["11", 1], "latent_image": ["11", 2]
+    }
+  },
+  "13": {
+    "class_type": "VAEDecode",
+    "inputs": { "samples": ["12", 0], "vae": ["1", 2] }
+  },
+  "14": {
+    "class_type": "SaveImage",
+    "inputs": { "filename_prefix": "bgm_video_frames", "images": ["13", 0] },
+    "_note": "真 workflow 用影片儲存節點(如 VHS_VideoCombine / SaveWEBM)；client 取回後由 ffmpeg 組裝"
+  }
+}
