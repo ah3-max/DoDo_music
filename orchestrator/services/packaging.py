@@ -20,12 +20,10 @@ import shutil
 import uuid
 from typing import Optional
 
-import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from orchestrator.clients.llm import get_llm_client
-from orchestrator.config import settings
 from orchestrator.models.db import Asset, DnaScript, VideoJob
 from orchestrator.utils import parse_llm_json
 
@@ -290,33 +288,9 @@ def _draw_centered_text(draw, text: str, font, img_w: int, y: int, fill) -> None
 
 
 async def _notify(job: VideoJob) -> None:
-    """觸發 n8n webhook 或 Telegram 通知（選填，失敗不阻斷流程）。"""
-    payload = {
-        "job_id": job.id,
-        "title": job.title,
-        "event": "ready_for_upload",
-        "project_dir": job.project_dir,
-    }
+    """觸發「待上傳」通知（選填，失敗不阻斷流程）。
 
-    if settings.n8n_webhook_url:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                await client.post(settings.n8n_webhook_url, json=payload)
-            logger.info("S-017 notify: n8n webhook sent for job %s", job.id)
-        except Exception as e:
-            logger.warning("S-017 notify: n8n webhook failed: %s", e)
-
-    if settings.telegram_bot_token:
-        # Telegram 通知只在設定了 TELEGRAM_CHAT_ID 時發送
-        chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
-        if chat_id:
-            try:
-                msg = f"✅ BGM Factory\n任務 {job.id} 完成待上傳\n{job.title}"
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    await client.post(
-                        f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
-                        json={"chat_id": chat_id, "text": msg},
-                    )
-                logger.info("S-017 notify: Telegram sent for job %s", job.id)
-            except Exception as e:
-                logger.warning("S-017 notify: Telegram failed: %s", e)
+    S-024 G4 起共用 orchestrator.notify.notify_event（原內聯邏輯抽出為可重用函式）。
+    """
+    from orchestrator.notify import notify_event
+    await notify_event("ready_for_upload", job)

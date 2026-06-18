@@ -111,12 +111,22 @@ _HANDLERS: Dict[int, Callable] = {
 # decide_after_stage：純函式，完成 stage 後應進哪個狀態（政策與 IO 分離）
 # ---------------------------------------------------------------------------
 
-def decide_after_stage(completed_stage: int, gate_mode: str) -> tuple:
+def decide_after_stage(
+    completed_stage: int, gate_mode: str, auto_verdict: str = None
+) -> tuple:
     """
-    純函式：完成 completed_stage 後，依 gate_mode 決定下一步。
+    純函式：完成 completed_stage 後，依 gate_mode（與 auto 判定）決定下一步。
+
+    這是 gate 流程決策的**唯一**來源（off/manual/auto 三模式皆在此分流，D-040 單一語意）；
+    auto 判定的 IO 在 gates.evaluate_auto_gate，套用 IO 在 advance_job。不做任何 DB/IO。
+
+    參數：
+      gate_mode    — "off" / "manual" / "auto"
+      auto_verdict — 僅 auto 模式有意義："pass" / "reject"（其餘模式忽略，預設 None 保向後相容）
 
     回傳：
       ("hold",)            — gate manual → 等待人工審批
+      ("reject", gate_key) — gate auto 判定不合格 → 退回該關對應 stage 重做（受停損，G2）
       ("ready",)           — 最後一階段完成且 gate 放行 → 標 ready
       ("advance", stage)   — 繼續跑下一階段
     """
@@ -125,6 +135,9 @@ def decide_after_stage(completed_stage: int, gate_mode: str) -> tuple:
 
     if gate_key and gate_mode == "manual":
         return ("hold",)
+
+    if gate_key and gate_mode == "auto" and auto_verdict == "reject":
+        return ("reject", gate_key)
 
     if next_stage > 6:
         return ("ready",)
@@ -215,23 +228,37 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
     completed_stage = job.stage
     job.stage += 1
 
-    # 讀 gate 模式 → 純函式決策 → 執行對應 IO（政策/IO 分離，便於測試）
+    # 讀 gate 模式 →（auto 時）判定 IO → 純函式決策 → 套用 IO
+    # 單一判定入口：政策一律經 decide_after_stage，auto IO 一律經 gates.evaluate_auto_gate（D-040）。
     gate_key = STAGE_GATE.get(completed_stage)
     gate_mode = "off"
+    auto_verdict = None
     if gate_key:
-        from orchestrator.gates import get_gate_modes
+        from orchestrator.gates import evaluate_auto_gate, get_gate_modes
         modes = await get_gate_modes(db)
         gate_mode = modes.get(gate_key, "off")
+        if gate_mode == "auto":
+            auto_verdict = await evaluate_auto_gate(gate_key, job, db)
 
-    decision = decide_after_stage(completed_stage, gate_mode)
+    decision = decide_after_stage(completed_stage, gate_mode, auto_verdict)
 
     if decision[0] == "hold":
         # JSONB 欄位必須重指派才被 ORM 標 dirty（in-place 修改不觸發）
         job.gate_state = {**(job.gate_state or {}), gate_key: "pending"}
         job.status = "awaiting"
         await db.commit()
-        logger.info("Job %s gate %r pending manual approval", job_id, gate_key)
+        logger.info("AUDIT gate hold job=%s gate=%r → awaiting manual approval", job_id, gate_key)
+        await _notify_gate_hold(job, gate_key)   # G4：hold 通知鉤子
         return
+
+    if decision[0] == "reject":
+        # auto 判定不合格 → 退回重做，受停損約束（G2 / D-014）
+        await _handle_auto_reject(job, gate_key, completed_stage, db)
+        return
+
+    # 通過該關（off / auto-pass）→ 清該關停損計數，避免跨輪累積
+    if gate_key:
+        _reset_gate_stoploss(job_id, gate_key)
 
     if decision[0] == "ready":
         job.status = "ready"
@@ -243,6 +270,59 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
     job.status = "queue"
     await db.commit()
     logger.info("Job %s advanced to stage %d", job_id, job.stage)
+
+
+# ---------------------------------------------------------------------------
+# auto gate 退回 + 停損（G2 / D-014）與 hold 通知（G4）
+# ---------------------------------------------------------------------------
+
+def _reset_gate_stoploss(job_id: str, gate_key: str) -> None:
+    """該關通過/審批後清掉對應停損計數（in-memory，重啟即清空——現狀限制，見 dev-log）。"""
+    from orchestrator.gates import GATE_LOOP
+    from orchestrator.stoploss import get_stoploss_manager
+    loop_type = GATE_LOOP.get(gate_key)
+    if loop_type:
+        get_stoploss_manager().reset(job_id, loop_type)
+
+
+async def _handle_auto_reject(job, gate_key: str, completed_stage: int, db: AsyncSession) -> None:
+    """
+    auto 判定 reject：tick+check 對應停損迴圈。
+      - 達上限 → status=error、標「需人工介入」，**不退回**（停下，避免無限燒共用 GPU）。
+      - 未達上限 → 退回產生此關的 stage（= completed_stage）重做、status=queue。
+    dna 無對應 loop_type（StoplossConfig enum 僅 selection/nurturing/qc）→ 跳過停損直接退回（見 dev-log TODO）。
+    """
+    from orchestrator.gates import GATE_LOOP
+    from orchestrator.stoploss import get_stoploss_manager
+
+    loop_type = GATE_LOOP.get(gate_key)
+    if loop_type is not None:
+        mgr = get_stoploss_manager()
+        mgr.tick(job.id, loop_type)
+        if not await mgr.check(job.id, loop_type, db):
+            job.gate_state = {**(job.gate_state or {}), gate_key: "rejected"}
+            job.status = "error"
+            job.error_reason = f"stoploss: {loop_type} 達上限，需人工介入"[:500]
+            await db.commit()
+            logger.warning("Job %s gate %r auto-reject 達停損上限 (loop=%s) → error", job.id, gate_key, loop_type)
+            return
+    else:
+        logger.warning("Job %s gate %r auto-reject 無對應停損迴圈，無上限退回（dna，見 TODO）", job.id, gate_key)
+
+    job.gate_state = {**(job.gate_state or {}), gate_key: "rejected"}
+    job.stage = completed_stage   # 退回產生此關的 stage 重做（= GATE_STAGE[gate_key]）
+    job.status = "queue"
+    await db.commit()
+    logger.info("Job %s gate %r auto-reject → 退回 stage %d 重做", job.id, gate_key, completed_stage)
+
+
+async def _notify_gate_hold(job, gate_key: str) -> None:
+    """G4：gate hold 當下發出通知事件（最小鉤子；完整推播在 S-028）。永不阻斷流程。"""
+    try:
+        from orchestrator.notify import notify_event
+        await notify_event("gate_pending", job, gate=gate_key)
+    except Exception as e:
+        logger.warning("gate hold 通知失敗 job=%s gate=%r: %s", job.id, gate_key, e)
 
 
 # ---------------------------------------------------------------------------

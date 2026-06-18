@@ -277,13 +277,33 @@ async def _llm_select_winner(dna: DnaScript, paths: list[str], db: AsyncSession)
     return 0
 
 
+def _similarity_fallback(reason: str) -> float:
+    """
+    抽幀/PIL 取不到首尾幀時的相似度回退值（S-024 G3 / 收尾回填 D2 fail-closed）。
+
+    - production：回 0.0（低於 SIMILARITY_THRESHOLD，不放行 → 不讓 auto 判定關誤放可見接縫）。
+    - dev：回 1.0（graceful，不擋本機無 ffmpeg/PIL 的開發環境）。
+    兩者皆記 warning（D2 驗收：抽幀失敗一定有 warning log）。
+    """
+    from orchestrator.config import settings
+    if settings.is_production:
+        logger.warning("S-014: 首尾幀相似度依據缺失（%s）— production fail-closed → 回 0.0", reason)
+        return 0.0
+    logger.warning("S-014: 首尾幀相似度依據缺失（%s）— dev graceful → 回 1.0", reason)
+    return 1.0
+
+
 async def _check_frame_similarity(video_path: str) -> float:
-    """擷取首尾幀，回傳 PIL 灰階相似度 0~1（越高越相似）。"""
+    """擷取首尾幀，回傳 PIL 灰階相似度 0~1（越高越相似）。
+
+    取不到依據（無 PIL / 抽幀失敗 / 解析例外）一律走 _similarity_fallback：
+    production fail-closed、dev graceful（G3 / D2）。
+    """
     try:
         import numpy as np
         from PIL import Image
     except ImportError:
-        return 1.0  # 沒有 PIL 時略過檢查
+        return _similarity_fallback("PIL/numpy 未安裝")
 
     with tempfile.TemporaryDirectory() as tmp:
         first = os.path.join(tmp, "first.png")
@@ -294,12 +314,10 @@ async def _check_frame_similarity(video_path: str) -> float:
                                     "-frames:v", "1", last)
 
         if rc1 != 0 or not os.path.exists(first):
-            logger.warning("S-014: cannot extract first frame: %s", e1)
-            return 1.0
+            return _similarity_fallback(f"無法抽首幀: {e1}")
 
         if rc2 != 0 or not os.path.exists(last):
-            logger.warning("S-014: cannot extract last frame: %s", e2)
-            return 1.0
+            return _similarity_fallback(f"無法抽尾幀: {e2}")
 
         try:
             with Image.open(first) as i1, Image.open(last) as i2:
@@ -308,8 +326,7 @@ async def _check_frame_similarity(video_path: str) -> float:
             diff = np.abs(a1 - a2).mean() / 255.0
             return 1.0 - diff
         except Exception as e:
-            logger.warning("S-014: frame similarity check error: %s", e)
-            return 1.0
+            return _similarity_fallback(f"相似度計算例外: {e}")
 
 
 def _find_font() -> Optional[str]:
