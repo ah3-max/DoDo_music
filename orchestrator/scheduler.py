@@ -143,6 +143,10 @@ class SchedulerService:
 
         sched = self._apscheduler
 
+        # 每日保留清理（S-019 / D-034）：獨立於「每日建任務」排程，
+        # 即使建任務排程關閉也照常清理（其開關由 RetentionConfig.enabled 控制）。
+        self._apply_retention_sweep(sched)
+
         # 先移除舊 job（若有）
         if sched.get_job("daily_create_job"):
             sched.remove_job("daily_create_job")
@@ -219,6 +223,45 @@ class SchedulerService:
             db.add(job)
             await db.commit()
             logger.info("SchedulerService: created job %s → %s", job_id, project_dir)
+
+    # ------------------------------------------------------------------
+    # S-019：每日保留清理排程
+    # ------------------------------------------------------------------
+
+    def _apply_retention_sweep(self, sched) -> None:
+        """註冊/更新每日保留清理 job（CronTrigger，本地時區）。"""
+        from apscheduler.triggers.cron import CronTrigger  # type: ignore
+        from orchestrator.services.retention import (
+            RETENTION_SWEEP_HOUR, RETENTION_SWEEP_MINUTE,
+        )
+
+        if sched.get_job("daily_retention_sweep"):
+            sched.remove_job("daily_retention_sweep")
+
+        trigger = CronTrigger(
+            hour=RETENTION_SWEEP_HOUR,
+            minute=RETENTION_SWEEP_MINUTE,
+            timezone=settings.timezone,
+        )
+        sched.add_job(
+            self._run_retention_sweep,
+            trigger=trigger,
+            id="daily_retention_sweep",
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        logger.info(
+            "SchedulerService: retention sweep set at %s %02d:%02d",
+            settings.timezone, RETENTION_SWEEP_HOUR, RETENTION_SWEEP_MINUTE,
+        )
+
+    async def _run_retention_sweep(self) -> None:
+        """每日觸發：開 session 跑保留清理掃描。"""
+        from orchestrator.models.session import AsyncSessionLocal
+        from orchestrator.services.retention import run_retention_sweep
+
+        async with AsyncSessionLocal() as db:
+            await run_retention_sweep(db)
 
 
 _scheduler_service: Optional[SchedulerService] = None
