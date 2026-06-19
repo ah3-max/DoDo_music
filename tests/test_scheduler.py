@@ -44,3 +44,11 @@ async def test_gpu_heavy_gated_by_window(monkeypatch):
     assert await can_run(TaskClass.gpu_heavy, now, db=None) is False
     monkeypatch.setattr(scheduler, "active_window", offpeak)
     assert await can_run(TaskClass.gpu_heavy, now, db=None) is True
+
+
+def test_queue_depth_excludes_uploaded():
+    """佇列深度排除集合含 uploaded（終態不佔深度，D-041），且仍含 ready/archived。"""
+    from orchestrator.scheduler import _QUEUE_DEPTH_EXCLUDE
+    assert "uploaded" in _QUEUE_DEPTH_EXCLUDE
+    assert "ready" in _QUEUE_DEPTH_EXCLUDE
+    assert "archived" in _QUEUE_DEPTH_EXCLUDE

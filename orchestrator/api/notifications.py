@@ -29,7 +29,10 @@ STAGE_NAMES = ["選材", "DNA腳本", "生圖選圖", "圖生影片", "音樂製
 # 停損型 error 的判別前綴（與 statemachine._handle_auto_reject 寫入的 error_reason 對齊）
 STOPLOSS_PREFIX = "stoploss:"
 
-# 通知狀態（撈取與分類用）；非這些狀態的任務不進通知中心
+# 通知狀態（撈取與分類用）；非這些狀態的任務不進通知中心。
+# `ready` 自 D-041 起為單一語意（待上傳）；操作者按「上傳完成」後任務轉終態 `uploaded`
+# （見 api/jobs.mark_uploaded），刻意不列入此集合 → 已上傳任務自動離開通知中心。
+# 切勿為「過濾已上傳」在查詢層補 uploaded_at IS NULL：狀態轉移已根治，補過濾＝第二份漂移源。
 NOTIFY_STATUSES = ("awaiting", "ready", "error")
 
 

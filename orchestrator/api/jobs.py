@@ -248,6 +248,7 @@ async def mark_uploaded(job_id: str, db: AsyncSession = Depends(get_db)):
 
     now = datetime.now(timezone.utc)
     job.uploaded_at = now
+    job.status = "uploaded"   # 上傳完成＝轉終態（D-041），使「待上傳」語意單一（status==ready）
     await db.commit()
 
     logger.info("AUDIT uploaded_at job=%s at=%s", job_id, now.isoformat())

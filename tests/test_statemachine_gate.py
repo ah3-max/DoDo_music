@@ -142,6 +142,29 @@ async def test_advance_job_skips_awaiting_job():
     db.commit.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_advance_job_skips_uploaded_job():
+    """uploaded（終態，D-041）進 advance_job 應立即返回，不被 stage>6 打回 ready。
+    stage=7 特意觸發 advance_job 內 `if job.stage > 6: job.status='ready'` 分支——
+    若 uploaded 不在跳過集合（§4.6），此測試會紅。"""
+    from orchestrator import statemachine as sm
+
+    job = MagicMock()
+    job.id = "J-0001"
+    job.status = "uploaded"
+    job.stage = 7
+
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = job
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=result)
+
+    await sm.advance_job("J-0001", db)
+
+    assert job.status == "uploaded"   # 未被觸碰（未被打回 ready）
+    db.commit.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # decide_after_stage auto 三態（§5.2）— 純函式，向後相容（manual 不看 verdict）
 # ---------------------------------------------------------------------------

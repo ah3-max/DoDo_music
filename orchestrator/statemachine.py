@@ -166,8 +166,8 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
         logger.error("advance_job: job %s not found", job_id)
         return
 
-    # 已在處理中或終止狀態，直接跳過（awaiting = gate 待審批，也不可觸碰）
-    if job.status in ("render", "archived", "ready", "error", "paused", "awaiting"):
+    # 已在處理中或終止狀態，直接跳過（awaiting = gate 待審批；uploaded = 已上傳終態，D-041；皆不可觸碰）
+    if job.status in ("render", "archived", "ready", "error", "paused", "awaiting", "uploaded"):
         return
 
     if job.stage > 6:

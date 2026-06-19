@@ -1,7 +1,7 @@
 # 本地背景音樂影片自動產線（BGM Factory）— 設計決策手冊
 
 > 對應規格書版本：v1.2
-> 最後更新：2026-06-06（v1.4；新增 D-040 變更範圍紀律「不順手改範圍外」。v1.3 已補 job_status 狀態語意表與不變式（§6.1）、時區基準 D-037、狀態語意單一真相 D-038、驗收逆境條款 D-039——回填 S-010~012 修補方案的規格缺口）
+> 最後更新：2026-06-19（v1.5；新增 D-041 上傳完成轉終態 `uploaded`，§6.1 狀態表/轉移圖與狀態 Badge 同步，根治 S-028「待上傳」桶含已上傳片）。v1.4（2026-06-06）新增 D-040 變更範圍紀律「不順手改範圍外」。v1.3 已補 job_status 狀態語意表與不變式（§6.1）、時區基準 D-037、狀態語意單一真相 D-038、驗收逆境條款 D-039——回填 S-010~012 修補方案的規格缺口）
 
 ---
 
@@ -159,6 +159,7 @@ Render Console（後台）
 |------|------|------|
 | 算圖中 render | 橘 run | 生成進行中 |
 | 待上傳 ready | 綠 ok | 完成待上傳 |
+| 已上傳 uploaded | 灰 idle | 已標記上傳完成（終態） |
 | 排程 sched | 藍 wait | 排程等待 |
 | 暫停 pause / 等待 queue | 灰 idle | 已暫停 / 佇列等待 |
 | 需人工介入 error | 紅 err | 停損/錯誤 |
@@ -295,7 +296,7 @@ Render Console（後台）
 | title | VARCHAR(120) | ✓ | - | 影片標題 | - |
 | length_target_min | INT | ✓ | 60 | 目標片長（分） | - |
 | stage | SMALLINT | ✓ | 0 | 0–6 對應七階段 | INDEX |
-| status | ENUM | ✓ | 'queue' | render/ready/paused/sched/queue/awaiting/error/archived（語意見下表） | INDEX |
+| status | ENUM | ✓ | 'queue' | render/ready/paused/sched/queue/awaiting/error/archived/uploaded（語意見下表） | INDEX |
 | priority | INT | ✓ | auto | 佇列優先序（小=先） | INDEX |
 | dna_script_id | UUID FK | ✗ | NULL | 對應 DNA 腳本 | INDEX |
 | library_id | UUID FK | ✓ | auto | 所屬儲存庫（D-035），決定 project_dir 落在哪個庫 | INDEX |
@@ -315,7 +316,8 @@ Render Console（後台）
 | `render` | 正在執行某階段 | advance_job 取得並發槽時 | 否 | 是 |
 | `awaiting` | 卡在 manual gate，等人工審批 | check_gate（manual 模式） | 否 | 是 |
 | `paused` | 操作者手動暫停 | API PATCH | 否 | 是 |
-| `ready` | 七階段完成、待上傳 | advance_job（stage>6） | 否 | 是 |
+| `ready` | 七階段完成、待上傳（按「上傳完成」後轉 `uploaded`） | advance_job（stage>6） | 否 | 是 |
+| `uploaded` | 已標記上傳完成（終態，D-041） | API-008 `/uploaded`（操作者按「上傳完成」） | 否 | 是 |
 | `error` | 失敗/停損/gate 退回需人工 | advance_job、看門狗 | 否 | 是 |
 | `sched` | 排程等待（顯示語意，保留） | Dashboard | 否 | 是 |
 | `archived` | 已封存（soft delete，NG-008） | API | 否 | 是 |
@@ -328,7 +330,7 @@ Render Console（後台）
 
 正常轉移：
 ```
-queue ──▶ render ──成功──▶ queue ──…──▶ ready
+queue ──▶ render ──成功──▶ queue ──…──▶ ready ──（操作者按「上傳完成」）──▶ uploaded（終態）
                     └─ manual gate ─▶ awaiting ──approve──▶ queue
                                               └──reject───▶ queue（退回該階段）
 任一階段失敗 / 停損 ──▶ error
@@ -512,3 +514,4 @@ routing_rule N───1 comfy_workflow N───1 provider(endpoint)
 | D-038 | 任務狀態語意單一真相 | `job_status` 各值「誰設/主迴圈撈不撈/advance 跳不跳」以 §6.1 狀態表為準；主迴圈只消費 `queue`、gate 待審批用 `awaiting`、list 與排程迴圈同序（priority 小=先） | 狀態語意若只存在各人腦中：gate hold 會誤用 `queue` 被迴圈撈回、approve 誤設 `render` 卡死（F2）；佇列方向不一致則顯示與執行相反（F4） | 不明文定義（各模組各猜、語意漂移） |
 | D-039 | 驗收含逆境/端到端 | 每個有狀態流程除 happy path 外，驗收須含逆境條款：打開 gate 真停住且不被迴圈撈回、設定改動當下生效（不需重啟）、以操作者時鐘判定時段 | happy-path/單元件驗收即使全數通過仍會出貨 F1/F2/F3 類 bug——沒有任一條驗收逼開發者測「系統對著自己的迴圈/真實時鐘」跑 | 只驗 happy path（漏掉迴圈回授與真實環境） |
 | D-040 | 變更範圍紀律 | 單一任務只改其宣告範圍內的程式；範圍外發現的問題另記追蹤後回報，不順手併入。唯一例外：擋住當前任務時就地做最小修正，且須在改動說明與驗收明列該外掛修正及其自身驗收/測試 | 範圍外「順手修」會逃過當前任務的審查/驗收、無聲引入新債（例：G4 順手修 VideoJob↔DnaScript FK 雖正確，卻留下孤兒 `check_gate` 與冗餘 `dna_script_id` 欄）、並讓 diff 與回滾更難；與平行軌道「各守契約範圍」一致（D-008/§2.4） | 允許順手修（範圍蔓延、債務無聲累積） |
+| D-041 | 上傳完成＝轉終態 `uploaded` | 操作者按「上傳完成」時 `status: ready→uploaded`（不只記 `uploaded_at`）。主迴圈不撈、advance 跳過、不計佇列深度；retention 仍以 `uploaded_at` 計時、不受影響。 | `ready` 同時背「待上傳」與「已上傳」兩義 → 通知中心「待上傳」含已上傳片、計數只增不減（S-028 review 發現）；單一 timestamp 旗標需前後端各自過濾、易漂移。 | 只在查詢層加 `uploaded_at IS NULL`（遮症狀、兩處重複）／不修（語意持續混淆） |

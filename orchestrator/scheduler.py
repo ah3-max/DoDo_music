@@ -30,6 +30,9 @@ from orchestrator.models.db import ScheduleConfig, StorageLibrary, TimeWindow, V
 
 logger = logging.getLogger(__name__)
 
+# 不佔佇列深度的狀態：終態與成片不算「待辦」（D-038 狀態語意；D-041 新增 uploaded 終態）
+_QUEUE_DEPTH_EXCLUDE = ("ready", "uploaded", "archived")
+
 
 class TaskClass(str, Enum):
     cpu_light = "cpu_light"
@@ -183,10 +186,10 @@ class SchedulerService:
             if not cfg or not cfg.enabled:
                 return
 
-            # 計算目前 queue 深度（不含 ready / archived）
+            # 計算目前 queue 深度（不含 ready / uploaded / archived）
             depth = (await db.execute(
                 select(func.count()).select_from(VideoJob).where(
-                    VideoJob.status.not_in(["ready", "archived"])
+                    VideoJob.status.not_in(_QUEUE_DEPTH_EXCLUDE)
                 )
             )).scalar() or 0
 

@@ -123,6 +123,17 @@ def test_plan_deletions_rejected_maps_two_dirs():
     ]
 
 
+def test_plan_deletions_uploaded_status_still_swept():
+    """終態 uploaded 任務（D-041）仍會被掃——保留只看 uploaded_at，不看 status。"""
+    up = NOW - timedelta(days=40)
+    jobs = [_Job("J-0001", "/p/J-0001", up, status="uploaded")]
+    configs = {"final": _Cfg(30, enabled=True)}
+    plan = plan_deletions(jobs, configs, NOW)
+    assert len(plan) == 1
+    assert plan[0]["job_id"] == "J-0001"
+    assert plan[0]["tier"] == "final"
+
+
 # ── tmp_path：實際檔案保護 ───────────────────────────────────────────────────
 
 def _build_project(tmp_path):

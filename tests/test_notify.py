@@ -252,6 +252,18 @@ def test_categorize_non_notify_status_is_none():
     assert categorize(_nj("archived")) is None
 
 
+def test_categorize_uploaded_is_none():
+    # uploaded 為終態（D-041），刻意不入通知中心 → categorize 須回 None
+    from orchestrator.api.notifications import categorize
+    assert categorize(_nj("uploaded")) is None
+
+
+def test_uploaded_excluded_from_notify_statuses():
+    # 查詢層即排除已上傳：uploaded 不在 NOTIFY_STATUSES → 根本不撈
+    from orchestrator.api.notifications import NOTIFY_STATUSES
+    assert "uploaded" not in NOTIFY_STATUSES
+
+
 # ---------------------------------------------------------------------------
 # 通知中心：GET /api/notifications 彙整
 # ---------------------------------------------------------------------------
@@ -284,3 +296,24 @@ async def test_list_notifications_buckets_and_summary():
     assert items["stoploss"][0]["id"] == "J-3"
     assert items["error"][0]["id"] == "J-4"
     assert items["awaiting"][0]["stage_name"] == "選材"
+
+
+@pytest.mark.asyncio
+async def test_list_notifications_excludes_uploaded():
+    """即使查詢層漏放 uploaded（防 categorize 漏網），也不入任何桶、不計 total（D-041）。"""
+    from orchestrator.api.notifications import list_notifications
+    rows = [
+        _vj("J-1", "ready"),
+        _vj("J-9", "uploaded"),   # 已標上傳完成 → 不應出現在任何桶
+    ]
+    res = MagicMock()
+    res.scalars.return_value.all.return_value = rows
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=res)
+
+    out = await list_notifications(db)
+    assert out["data"]["summary"] == {
+        "awaiting": 0, "ready": 1, "stoploss": 0, "error": 0, "total": 1,
+    }
+    all_ids = [it["id"] for bucket in out["data"]["items"].values() for it in bucket]
+    assert "J-9" not in all_ids

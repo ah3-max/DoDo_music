@@ -33,7 +33,7 @@ class VideoJob(Base):
     length_target_min = Column(Integer, nullable=False, default=60)
     stage = Column(SmallInteger, nullable=False, default=0)
     status = Column(
-        Enum("render", "ready", "paused", "sched", "queue", "error", "archived", "awaiting",
+        Enum("render", "ready", "paused", "sched", "queue", "error", "archived", "awaiting", "uploaded",
              name="job_status"),
         nullable=False, default="queue",
     )
