@@ -126,11 +126,22 @@ _WF_CLIP_MUSIC = {"9": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}}}
 
 
 def test_build_music_overrides_ace_maps_tags_bpm_keyscale():
-    ov = M._build_music_overrides(_WF_ACE, "lo-fi chill", {"tempo_bpm": 90, "key": "A minor"})
+    # key 'A Minor'(大寫 M) 經正規化 → 合法 'A minor'；bpm 轉 INT
+    ov = M._build_music_overrides(_WF_ACE, "lo-fi chill", {"tempo_bpm": 90, "key": "A Minor"})
     assert ov["1"]["inputs"]["tags"] == "lo-fi chill"      # 主提示詞 → tags（非 text）
-    assert ov["1"]["inputs"]["bpm"] == 90.0
-    assert ov["1"]["inputs"]["keyscale"] == "A minor"
+    assert ov["1"]["inputs"]["bpm"] == 90 and isinstance(ov["1"]["inputs"]["bpm"], int)
+    assert ov["1"]["inputs"]["keyscale"] == "A minor"      # 正規化大小寫
     assert "text" not in ov["1"]["inputs"]                 # 不誤塞 text
+
+
+def test_build_music_overrides_ace_keyscale_normalize_or_drop():
+    # 正規化對應到 ACE COMBO 才塞、對應不到留預設（防 value_not_in_list）
+    f = lambda key: M._build_music_overrides(_WF_ACE, "x", {"key": key})["1"]["inputs"]
+    assert f("c major")["keyscale"] == "C major"           # root 大寫、quality 小寫
+    assert f("F# minor")["keyscale"] == "F# minor"         # 升記號保留
+    assert "keyscale" not in f("C# dorian")                # 非 major/minor → 不塞
+    assert "keyscale" not in f("Am")                       # 無 quality 詞 → 不塞
+    assert "keyscale" not in f("Z major")                  # root 不在清單 → 不塞
 
 
 def test_build_music_overrides_ace_missing_dna_only_tags():
@@ -139,13 +150,13 @@ def test_build_music_overrides_ace_missing_dna_only_tags():
     assert M._build_music_overrides(_WF_ACE, "ambient")["1"]["inputs"] == {"tags": "ambient"}
 
 
-def test_build_music_overrides_ace_bpm_coerced_to_float():
-    ov = M._build_music_overrides(_WF_ACE, "x", {"tempo_bpm": "120"})   # str BPM → float
-    assert ov["1"]["inputs"]["bpm"] == 120.0 and isinstance(ov["1"]["inputs"]["bpm"], float)
+def test_build_music_overrides_ace_bpm_to_int():
+    ov = M._build_music_overrides(_WF_ACE, "x", {"tempo_bpm": "120"})   # str/float BPM → INT
+    assert ov["1"]["inputs"]["bpm"] == 120 and isinstance(ov["1"]["inputs"]["bpm"], int)
 
 
 def test_build_music_overrides_generic_clip_fallback():
-    ov = M._build_music_overrides(_WF_CLIP_MUSIC, "piano", {"tempo_bpm": 72, "key": "C"})
+    ov = M._build_music_overrides(_WF_CLIP_MUSIC, "piano", {"tempo_bpm": 72, "key": "C major"})
     assert ov["9"]["inputs"] == {"text": "piano"}          # 非 ACE → 回退通用文字節點塞 text
 
 

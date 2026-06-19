@@ -233,6 +233,34 @@ def _music_dna_to_prompt(music_dna: dict) -> str:
     return ", ".join(parts)
 
 
+# ACE-Step 1.5 keyscale 是受限 COMBO（下拉）：值須在合法清單內，否則 ComfyUI 回
+# value_not_in_list、整個 prompt 被擋。清單對齊 ComfyUI comfy_extras/nodes_ace.py：
+# root × {major,minor}（quality 小寫）。見 dev-log 2026-06-19 stage4 keyscale。
+_ACE_KEYSCALE_ROOTS = ("C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb",
+                       "G", "G#", "Ab", "A", "A#", "Bb", "B")
+_ACE_KEYSCALES = {f"{r} {q}" for q in ("major", "minor") for r in _ACE_KEYSCALE_ROOTS}
+
+
+def _normalize_keyscale(key) -> Optional[str]:
+    """把 DNA 的調性文字正規化成 ACE 合法 keyscale；無法可靠對應則回 None（留 workflow 預設）。
+
+    DNA 的 key 是 LLM 自由文字（如 'A Minor'/'c major'），ACE keyscale 是固定 COMBO。
+    保守正規化（root 首字母大寫、quality 小寫）+ 清單驗證；非標準調式（dorian/縮寫/
+    降記號全名等）對應不到就回 None，由呼叫端不塞該欄，避免 value_not_in_list。
+    """
+    if not key:
+        return None
+    parts = str(key).strip().split()
+    if len(parts) < 2:
+        return None
+    root, quality = " ".join(parts[:-1]).strip(), parts[-1].lower()
+    if quality not in ("major", "minor") or not root:
+        return None
+    root = root[0].upper() + root[1:]          # 'a'→'A'、'f#'→'F#'
+    candidate = f"{root} {quality}"
+    return candidate if candidate in _ACE_KEYSCALES else None
+
+
 def _build_music_overrides(workflow: dict, prompt: str, music_dna: dict | None = None) -> dict:
     """找 music workflow 的文字/條件節點塞值。
 
@@ -243,16 +271,17 @@ def _build_music_overrides(workflow: dict, prompt: str, music_dna: dict | None =
     overrides: dict = {}
     dna = music_dna or {}
 
-    # ACE-Step 1.5：節點名與欄位名與通用文字節點不同（主提示詞欄是 tags，非 text），
-    # 且吃結構化 bpm/keyscale → B 案完整映射 DNA 的 tempo_bpm/key（S-000 Step 4.5）。
+    # ACE-Step 1.5：主提示詞欄是 tags（非 text），且吃結構化 bpm/keyscale →
+    # B 案完整映射 DNA 的 tempo_bpm/key（S-000 Step 4.5/D-042）。keyscale 是受限
+    # COMBO，須先正規化+清單驗證，對應不到就不塞（留 workflow 合法預設）。
     ace = [nid for nid, n in workflow.items()
            if n.get("class_type") == "TextEncodeAceStepAudio1.5"]
     if ace:
         inputs: dict = {"tags": prompt}
         if (b := dna.get("tempo_bpm")) is not None:
-            inputs["bpm"] = float(b)
-        if k := dna.get("key"):
-            inputs["keyscale"] = str(k)
+            inputs["bpm"] = int(round(float(b)))          # ACE bpm 為 INT
+        if ks := _normalize_keyscale(dna.get("key")):
+            inputs["keyscale"] = ks
         overrides[ace[0]] = {"inputs": inputs}
         return overrides
 
