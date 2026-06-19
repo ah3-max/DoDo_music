@@ -304,6 +304,20 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
 .loga{color:var(--n700);font-weight:600;flex:none;min-width:128px}
 .logd{color:var(--n500);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
+/* roles / providers / routes (角色 view) */
+.fld.sel{min-width:128px;cursor:pointer}
+.subcard{border:1px solid var(--n200);border-radius:var(--r-md);padding:12px 14px;margin-bottom:10px}
+.subcard.add{border-style:dashed;background:var(--n50)}
+.subh{display:flex;align-items:center;gap:9px;margin-bottom:10px;flex-wrap:wrap}
+.subh b{font-size:14px;font-weight:600}
+.subhh{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--n500);margin:6px 0 10px}
+.fields{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.fields .fld{flex:1;min-width:130px}
+.fields .fld.ninp{flex:none}
+.btn.sm{padding:7px 13px;font-size:12.5px}
+.ibtn.danger{color:var(--err-fg)}
+.ibtn.danger:hover{background:var(--err-bg);border-color:transparent}
+
 /* flash log line */
 .flash{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(10px);background:var(--n900);color:#fff;
   font-size:13px;padding:10px 16px;border-radius:var(--r-md);box-shadow:0 8px 24px rgba(15,27,42,.22);opacity:0;pointer-events:none;
@@ -772,8 +786,7 @@ $('#backBtn').addEventListener('click', ()=>{ progressJobId=null; switchView('qu
 
 // ── scaffolds ─────────────────────────────────────────────────────────────────
 const SCAFFOLDS = {
-  hardware:{icon:'i-cpu',      title:'硬體監控',   desc:'GPU / CPU / VRAM / 溫度的即時讀數與趨勢。資料由後端低頻取樣後彙整，前端只取已彙整結果（不增加工作站負擔）。', items:['GPU0 / GPU1 算力與 VRAM、CPU、溫度的趨勢圖（30分 / 小時 / 天 / 週 / 月可切換、範圍可設）','即時讀數卡與使用率（<65% 綠、65–85% 橙、>85% 紅）','低頻輪詢更新（每 5–10 秒取一次彙整結果）']},
-  roles   :{icon:'i-layers',   title:'角色 / 模型', desc:'三層登錄表：角色 → 供應商 → 模型，以及供應商與金鑰管理。換模型 / 分機只改表，主流程零改動。', items:['角色表（趨勢分析師 / 製作人 / 評審 / 提示詞工程師 / 文案）','供應商表（名稱 / 端點 / 金鑰 / 模型清單）','換供應商時模型自動設為該供應商首個']}
+  hardware:{icon:'i-cpu',      title:'硬體監控',   desc:'GPU / CPU / VRAM / 溫度的即時讀數與趨勢。資料由後端低頻取樣後彙整，前端只取已彙整結果（不增加工作站負擔）。', items:['GPU0 / GPU1 算力與 VRAM、CPU、溫度的趨勢圖（30分 / 小時 / 天 / 週 / 月可切換、範圍可設）','即時讀數卡與使用率（<65% 綠、65–85% 橙、>85% 紅）','低頻輪詢更新（每 5–10 秒取一次彙整結果）']}
 };
 function renderScaffold(key){
   const s = SCAFFOLDS[key];
@@ -928,8 +941,90 @@ function collectRetention(){
   }));
 }
 
+// 05 角色 / 模型 ────────────────────────────────────────────────
+let _provById = {};   // provider id→obj，供角色列「換供應商→模型級聯」用
+function _provBlock(p){
+  return `<div class="subcard prov-row" data-id="${p.id}">
+    <div class="subh"><b>${p.name}</b>
+      <label class="sw" style="margin-left:auto" title="啟用"><input type="checkbox" data-k="is_active" ${p.is_active?'checked':''}><span class="track"></span></label>
+      <button class="ibtn danger" data-act="del-prov" aria-label="停用供應商">${icon('i-x')}</button></div>
+    <div class="fields">
+      <input class="fld" data-k="endpoint" value="${p.endpoint||''}" placeholder="http://host:port">
+      <input class="fld" type="password" data-k="api_key" placeholder="${p.has_key?'●●● 已設定（留空不改）':'金鑰（選填）'}">
+      <input class="fld" data-k="models" value="${(p.models||[]).join(', ')}" placeholder="模型清單（逗號分隔）">
+      <button class="btn btn-ghost sm" data-act="save-prov">儲存</button>
+    </div></div>`;
+}
+function _routeBlock(rt){
+  return `<div class="subcard route-row" data-id="${rt.id}">
+    <div class="subh"><b>${rt.task_type}${rt.genre?' · '+rt.genre:''}</b><span class="idchip">${rt.workflow_name||rt.workflow_id}</span>
+      <label class="sw" style="margin-left:auto" title="啟用"><input type="checkbox" data-k="is_active" ${rt.is_active?'checked':''}><span class="track"></span></label>
+      <button class="ibtn danger" data-act="del-route" aria-label="停用路由">${icon('i-x')}</button></div>
+    <div class="fields">
+      <input class="fld" data-k="endpoint" value="${rt.endpoint||''}" placeholder="endpoint">
+      <input class="fld ninp" type="number" data-k="priority" value="${rt.priority||0}" title="priority（小=先）">
+      <button class="btn btn-ghost sm" data-act="save-route">儲存</button>
+    </div></div>`;
+}
+const _TASK_OPTS = ['image','video','music'].map(t=>`<option value="${t}">${t}</option>`).join('');
+async function renderRoles(){
+  const host=$('#view-roles');
+  let providers, roles, routes, workflows;
+  try{
+    const [p,r,rt,wf]=await Promise.all([
+      api('GET','/api/providers'), api('GET','/api/roles'),
+      api('GET','/api/routes'),    api('GET','/api/workflows'),
+    ]);
+    providers=p.data; roles=r.data; routes=rt.data; workflows=wf.data;
+  }catch(e){ host.innerHTML=errCard('角色 / 模型',e.message); return; }
+  _provById=Object.fromEntries(providers.map(p=>[p.id,p]));
+  const provOpts=sel=>providers.map(p=>`<option value="${p.id}" ${p.id===sel?'selected':''}>${p.name}</option>`).join('');
+  const modelOpts=(pid,sel)=>{const ms=(_provById[pid]?.models)||[];return ms.map(m=>`<option value="${m}" ${m===sel?'selected':''}>${m}</option>`).join('')||'<option value="">（無模型）</option>';};
+  const wfOpts=workflows.map(w=>`<option value="${w.id}">${w.name}（${w.task_type}）</option>`).join('');
+
+  host.innerHTML=`<div class="phead"><div><h1>角色 / 模型</h1><p>角色 → 供應商 → 模型三層登錄；換模型 / 分機只改此表，主流程零改動（D-005）。</p></div></div>
+    <div class="card"><p class="card-h">角色 → 供應商 → 模型</p><div class="setlist" id="role-list">${roles.map(r=>`
+      <div class="setrow role-row" data-id="${r.id}">
+        <div class="setlabel"><b>${r.role}</b></div>
+        <div class="setctl">
+          <select class="fld sel" data-k="provider">${provOpts(r.provider_id)}</select>
+          <select class="fld sel" data-k="model">${modelOpts(r.provider_id,r.model)}</select>
+        </div></div>`).join('')}</div></div>
+
+    <div class="card"><p class="card-h">供應商 / 金鑰</p>
+      <div id="prov-list">${providers.map(_provBlock).join('')}</div>
+      <div class="subcard add" id="prov-add"><div class="subh"><b>新增供應商</b></div><div class="fields">
+        <input class="fld" data-k="name" placeholder="名稱">
+        <input class="fld" data-k="endpoint" placeholder="http://host:port">
+        <input class="fld" type="password" data-k="api_key" placeholder="金鑰（選填）">
+        <input class="fld" data-k="models" placeholder="模型清單（逗號分隔）">
+        <button class="btn btn-ghost sm" id="prov-add-btn">${icon('i-zap')}新增</button>
+      </div></div></div>
+
+    <div class="card"><p class="card-h">ComfyUI 路由與 Workflow</p>
+      <div class="subhh">Workflow</div>
+      <div id="wf-list">${workflows.length?workflows.map(w=>`<div class="subcard"><div class="subh"><b>${w.name}</b><span class="idchip">${w.task_type}</span><span class="sub">${w.model_length_secs||0}s</span></div></div>`).join(''):'<div class="note">尚無 workflow（先新增才能建立路由）。</div>'}</div>
+      <div class="subcard add"><div class="fields">
+        <input class="fld" data-k="wf-name" placeholder="workflow 名稱">
+        <select class="fld sel" data-k="wf-task">${_TASK_OPTS}</select>
+        <input class="fld ninp" type="number" data-k="wf-len" placeholder="秒" title="model_length_secs">
+        <button class="btn btn-ghost sm" id="wf-add-btn">${icon('i-zap')}新增 workflow</button>
+      </div></div>
+      <div class="subhh" style="margin-top:18px">路由規則（priority 小＝先）</div>
+      <div id="route-list">${routes.length?routes.map(_routeBlock).join(''):'<div class="note">尚無路由規則。</div>'}</div>
+      ${workflows.length?`<div class="subcard add"><div class="fields">
+        <select class="fld sel" data-k="rt-task">${_TASK_OPTS}</select>
+        <input class="fld" data-k="rt-genre" placeholder="genre（選填）">
+        <select class="fld sel" data-k="rt-wf">${wfOpts}</select>
+        <input class="fld" data-k="rt-endpoint" placeholder="endpoint">
+        <input class="fld ninp" type="number" data-k="rt-priority" value="0" title="priority">
+        <button class="btn btn-ghost sm" id="route-add-btn">${icon('i-zap')}新增路由</button>
+      </div></div>`:''}
+    </div>`;
+}
+
 // ── view renderers map + dispatch (render-on-open) ──────────────────────────────
-const VIEW_RENDERERS={windows:renderWindows,gates:renderGates,stoploss:renderStoploss,schedule:renderSchedule,retention:renderRetention};
+const VIEW_RENDERERS={windows:renderWindows,gates:renderGates,stoploss:renderStoploss,schedule:renderSchedule,retention:renderRetention,roles:renderRoles};
 function renderActive(key){
   if(VIEW_RENDERERS[key]) VIEW_RENDERERS[key]();
   else if(SCAFFOLDS[key]) renderScaffold(key);
@@ -959,6 +1054,55 @@ $('#view-retention').addEventListener('change', e=>{
   const row=e.target.closest('.ret-row'); if(!row) return;
   if(e.target.dataset.k==='enabled'){ row.querySelector('[data-k="days"]').disabled=!e.target.checked; }
   saveConfig('PUT','/api/config/retention', collectRetention(), '已更新保留策略');
+});
+// 05 角色/模型：級聯 + 供應商/路由 CRUD
+$('#view-roles').addEventListener('change', e=>{
+  const roleRow=e.target.closest('.role-row');
+  if(roleRow){
+    if(e.target.dataset.k==='provider'){
+      const ms=(_provById[e.target.value]?.models)||[];
+      roleRow.querySelector('[data-k="model"]').innerHTML = ms.map(m=>`<option value="${m}">${m}</option>`).join('')||'<option value="">（無模型）</option>';
+    }
+    saveConfig('PUT',`/api/roles/${roleRow.dataset.id}`,{
+      provider_id: roleRow.querySelector('[data-k="provider"]').value,
+      model: roleRow.querySelector('[data-k="model"]').value,
+    },'已更新角色');
+    return;
+  }
+  const provRow=e.target.closest('.prov-row');
+  if(provRow && e.target.dataset.k==='is_active'){ saveConfig('PUT',`/api/providers/${provRow.dataset.id}`,{is_active:e.target.checked},'已更新供應商'); return; }
+  const routeRow=e.target.closest('.route-row');
+  if(routeRow && e.target.dataset.k==='is_active'){ saveConfig('PUT',`/api/routes/${routeRow.dataset.id}`,{is_active:e.target.checked},'已更新路由'); return; }
+});
+$('#view-roles').addEventListener('click', async e=>{
+  const btn=e.target.closest('[data-act],#prov-add-btn,#wf-add-btn,#route-add-btn'); if(!btn) return;
+  const act=btn.dataset.act, gv=(sc,k)=>sc.querySelector(`[data-k="${k}"]`).value;
+  try{
+    if(act==='save-prov'){
+      const row=btn.closest('.prov-row'), body={endpoint:gv(row,'endpoint'),models:gv(row,'models').split(',').map(s=>s.trim()).filter(Boolean)};
+      const key=gv(row,'api_key'); if(key) body.api_key=key;
+      await api('PUT',`/api/providers/${row.dataset.id}`,body); flash('已儲存供應商'); renderRoles();
+    } else if(act==='del-prov'){
+      await api('DELETE',`/api/providers/${btn.closest('.prov-row').dataset.id}`); flash('已停用供應商（可重新啟用）'); renderRoles();
+    } else if(btn.id==='prov-add-btn'){
+      const b=$('#prov-add'); if(!gv(b,'name')||!gv(b,'endpoint')){ flash('名稱與端點必填'); return; }
+      await api('POST','/api/providers',{name:gv(b,'name'),endpoint:gv(b,'endpoint'),api_key:gv(b,'api_key')||null,models:gv(b,'models').split(',').map(s=>s.trim()).filter(Boolean)});
+      flash('已新增供應商'); renderRoles();
+    } else if(act==='save-route'){
+      const row=btn.closest('.route-row');
+      await api('PUT',`/api/routes/${row.dataset.id}`,{endpoint:gv(row,'endpoint'),priority:+gv(row,'priority')}); flash('已儲存路由'); renderRoles();
+    } else if(act==='del-route'){
+      await api('DELETE',`/api/routes/${btn.closest('.route-row').dataset.id}`); flash('已停用路由（可重新啟用）'); renderRoles();
+    } else if(btn.id==='wf-add-btn'){
+      const b=btn.closest('.subcard'); if(!gv(b,'wf-name')){ flash('workflow 名稱必填'); return; }
+      await api('POST','/api/workflows',{name:gv(b,'wf-name'),task_type:gv(b,'wf-task'),model_length_secs:+(gv(b,'wf-len')||0),workflow_json:{}});
+      flash('已新增 workflow'); renderRoles();
+    } else if(btn.id==='route-add-btn'){
+      const b=btn.closest('.subcard'); if(!gv(b,'rt-endpoint')){ flash('endpoint 必填'); return; }
+      await api('POST','/api/routes',{task_type:gv(b,'rt-task'),genre:gv(b,'rt-genre')||null,workflow_id:gv(b,'rt-wf'),endpoint:gv(b,'rt-endpoint'),priority:+(gv(b,'rt-priority')||0)});
+      flash('已新增路由'); renderRoles();
+    }
+  }catch(err){ flash('操作失敗：'+err.message); }
 });
 
 // ── nav / view switching ──────────────────────────────────────────────────────
