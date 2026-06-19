@@ -2,7 +2,9 @@
 通知事件（可重用）。
 
 S-024 G4：抽出原本綁在 packaging._notify 的通知邏輯為可重用函式，讓 gate hold
-等事件也能發通知。完整推播（Dashboard 通知中心 + Telegram 分類）在 S-028。
+等事件也能發通知。
+S-028：補 stoploss_hit / error 事件與模板；Dashboard 通知中心改由任務狀態衍生
+（awaiting/ready/error，見 api/notifications.py），不另建資料表。
 
 設計：n8n webhook + Telegram，任一失敗一律 swallow，**絕不阻斷主流程**。
 """
@@ -15,10 +17,12 @@ from orchestrator.config import settings
 
 logger = logging.getLogger(__name__)
 
-# 事件 → Telegram 文案模板（format 可用 job_id/title/gate/event）
+# 事件 → Telegram 文案模板（format 可用 job_id/title/gate/loop/stage/reason/event）
 _EVENT_TEXT = {
     "ready_for_upload": "✅ BGM Factory\n任務 {job_id} 完成待上傳\n{title}",
     "gate_pending": "🚧 BGM Factory\n任務 {job_id} 關卡「{gate}」等待人工審批\n{title}",
+    "stoploss_hit": "⛔ BGM Factory\n任務 {job_id} 觸發停損上限（迴圈 {loop}），已停下需人工介入\n{title}",
+    "error": "❌ BGM Factory\n任務 {job_id} 階段 {stage} 發生錯誤\n{reason}",
 }
 
 
@@ -60,6 +64,9 @@ async def _send_telegram(event: str, payload: dict) -> None:
             job_id=payload.get("job_id"),
             title=payload.get("title") or "",
             gate=payload.get("gate") or "",
+            loop=payload.get("loop") or "",
+            stage="" if payload.get("stage") is None else payload.get("stage"),
+            reason=payload.get("reason") or "",
         )
     except Exception:
         msg = f"BGM Factory: {event} job {payload.get('job_id')}"

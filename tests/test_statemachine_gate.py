@@ -453,6 +453,46 @@ async def test_advance_job_auto_reject_invokes_handler():
 
 
 # ---------------------------------------------------------------------------
+# S-028：advance_job error 分支發 "error" 通知（沿用 _advance_env 夾具）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_advance_job_handler_false_emits_error():
+    """handler 回傳 False → status=error 且發 error 通知（stage/reason 帶入）。"""
+    from orchestrator import statemachine as sm
+    job = MagicMock(id="J-1", stage=2, status="queue", gate_state={})
+    db = _db_with_job(job)
+    with _advance_env({"dna": "off", "img": "off", "music": "off", "upload": "manual"},
+                      handler_ok=False) as env:
+        await sm.advance_job("J-1", db)
+
+    assert job.status == "error"
+    env.notify.assert_awaited_once()
+    args, kwargs = env.notify.await_args
+    assert args[0] == "error"
+    assert args[1] is job
+    assert kwargs["stage"] == 2
+    assert "returned False" in kwargs["reason"]
+
+
+@pytest.mark.asyncio
+async def test_advance_job_handler_exception_emits_error():
+    """handler 拋例外 → status=error（含例外訊息）且發 error 通知。"""
+    from orchestrator import statemachine as sm
+    job = MagicMock(id="J-1", stage=2, status="queue", gate_state={})
+    db = _db_with_job(job)
+    boom = AsyncMock(side_effect=RuntimeError("kaboom"))
+    with _advance_env({"dna": "off", "img": "off", "music": "off", "upload": "manual"}) as env:
+        with patch.dict(sm._HANDLERS, {2: boom}, clear=False):
+            await sm.advance_job("J-1", db)
+
+    assert job.status == "error"
+    assert "kaboom" in job.error_reason
+    env.notify.assert_awaited_once()
+    assert env.notify.await_args.args[0] == "error"
+
+
+# ---------------------------------------------------------------------------
 # G3 / 收尾回填 D2：_check_frame_similarity fail-closed
 #   auto 判定關不誤放可見接縫；抽幀失敗一定有 warning log。
 # ---------------------------------------------------------------------------

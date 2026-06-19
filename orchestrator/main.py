@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from orchestrator.api import config, hardware, jobs, providers, storage
+from orchestrator.api import config, hardware, jobs, notifications, providers, storage
 from orchestrator.config import settings
 from orchestrator.resources import get_governor
 from orchestrator.scheduler import get_scheduler_service
@@ -93,6 +93,7 @@ app.include_router(config.router)
 app.include_router(hardware.router)
 app.include_router(providers.router)
 app.include_router(storage.router)
+app.include_router(notifications.router)
 
 # ── 資源治理 API ──────────────────────────────────────────────────────────────
 from fastapi import APIRouter as _APIRouter

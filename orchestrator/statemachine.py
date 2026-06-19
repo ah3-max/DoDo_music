@@ -203,12 +203,14 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
                 job.error_reason = f"stage {job.stage} cancelled by watchdog"
                 await db.commit()
                 logger.warning("Job %s stage %d cancelled by watchdog", job_id, job.stage)
+                await _notify_safe("error", job, stage=job.stage, reason=job.error_reason)
                 return
             except Exception as exc:
                 logger.exception("Stage %d handler raised for job %s", job.stage, job_id)
                 job.status = "error"
                 job.error_reason = str(exc)[:500]
                 await db.commit()
+                await _notify_safe("error", job, stage=job.stage, reason=job.error_reason)
                 return
 
     except asyncio.CancelledError:
@@ -222,6 +224,7 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
         job.error_reason = f"stage {job.stage} handler returned False"
         await db.commit()
         logger.warning("Job %s stage %d handler returned False", job_id, job.stage)
+        await _notify_safe("error", job, stage=job.stage, reason=job.error_reason)
         return
 
     # 推進階段
@@ -248,7 +251,7 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
         job.status = "awaiting"
         await db.commit()
         logger.info("AUDIT gate hold job=%s gate=%r → awaiting manual approval", job_id, gate_key)
-        await _notify_gate_hold(job, gate_key)   # G4：hold 通知鉤子
+        await _notify_safe("gate_pending", job, gate=gate_key)   # G4：hold 通知
         return
 
     if decision[0] == "reject":
@@ -305,6 +308,7 @@ async def _handle_auto_reject(job, gate_key: str, completed_stage: int, db: Asyn
             job.error_reason = f"stoploss: {loop_type} 達上限，需人工介入"[:500]
             await db.commit()
             logger.warning("Job %s gate %r auto-reject 達停損上限 (loop=%s) → error", job.id, gate_key, loop_type)
+            await _notify_safe("stoploss_hit", job, loop=loop_type, gate=gate_key)
             return
     else:
         logger.warning("Job %s gate %r auto-reject 無對應停損迴圈，無上限退回（dna，見 TODO）", job.id, gate_key)
@@ -316,13 +320,18 @@ async def _handle_auto_reject(job, gate_key: str, completed_stage: int, db: Asyn
     logger.info("Job %s gate %r auto-reject → 退回 stage %d 重做", job.id, gate_key, completed_stage)
 
 
-async def _notify_gate_hold(job, gate_key: str) -> None:
-    """G4：gate hold 當下發出通知事件（最小鉤子；完整推播在 S-028）。永不阻斷流程。"""
+async def _notify_safe(event: str, job, **extra) -> None:
+    """發一則通知事件，永不阻斷主流程（S-028）。
+
+    notify_event 內部已對 n8n/Telegram 各自 swallow；此處再包一層，確保連
+    import 失敗或組裝 payload 等任何例外都不會打斷狀態機（沿用 swallow，D-039）。
+    事件統一入口：gate_pending / stoploss_hit / error / ready_for_upload 皆走此函式。
+    """
     try:
         from orchestrator.notify import notify_event
-        await notify_event("gate_pending", job, gate=gate_key)
+        await notify_event(event, job, **extra)
     except Exception as e:
-        logger.warning("gate hold 通知失敗 job=%s gate=%r: %s", job.id, gate_key, e)
+        logger.warning("notify %s 失敗 job=%s: %s", event, getattr(job, "id", "?"), e)
 
 
 # ---------------------------------------------------------------------------
