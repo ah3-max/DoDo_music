@@ -25,7 +25,7 @@ service 不解析整張圖，只用 `class_type` 找特定節點塞值（[`servi
 |---|---|---|
 | **image** | `CLIPTextEncode`（正向提示） + `KSampler` 或 `KSamplerAdvanced` | prompt 文字塞進 CLIPTextEncode、seed 塞進 KSampler |
 | **video**（i2v） | `LoadImage` | 把上傳的冠軍圖檔名塞進 LoadImage |
-| **music** | `CLIPTextEncode` / `TextInput` / `StringInput` / `PromptInput` 任一 | music prompt 塞進該節點 |
+| **music** | `TextEncodeAceStepAudio1.5`（ACE-Step）**或** `CLIPTextEncode`/`TextInput`/`StringInput`/`PromptInput` 任一 | ACE：prompt→`tags`、DNA `tempo_bpm`→`bpm`、`key`→`keyscale`（結構化輸入）；其餘：prompt→`text` |
 
 > 另外每張 workflow 都要有自己的輸出節點（image→SaveImage、music→SaveAudio/SaveAudioMP3），ComfyUI 才會產出檔案供 client 取回。
 > `model_length_secs`（單次可生成秒數上限，D-023/FR-009）在 `seed_manifest.json` 設定，不在 workflow JSON 內。

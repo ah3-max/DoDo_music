@@ -112,6 +112,43 @@ def test_music_dna_to_prompt_empty_uses_default():
     assert M._music_dna_to_prompt({}) == "relaxing background music"
 
 
+# ──────────────────────────────────────────────────────────────────────────
+# S-000 Step 4.5 — music overrides 對 ACE-Step 1.5 結構化節點的 B 案完整映射
+#   ACE 主提示詞欄是 tags（非 text）、另吃結構化 bpm/keyscale；其餘 music 模型回退通用文字節點。
+# ──────────────────────────────────────────────────────────────────────────
+
+_WF_ACE = {
+    "1": {"class_type": "TextEncodeAceStepAudio1.5",
+          "inputs": {"tags": "", "bpm": 0, "keyscale": "", "lyrics": ""}},
+    "2": {"class_type": "SaveAudioMP3", "inputs": {}},
+}
+_WF_CLIP_MUSIC = {"9": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}}}
+
+
+def test_build_music_overrides_ace_maps_tags_bpm_keyscale():
+    ov = M._build_music_overrides(_WF_ACE, "lo-fi chill", {"tempo_bpm": 90, "key": "A minor"})
+    assert ov["1"]["inputs"]["tags"] == "lo-fi chill"      # 主提示詞 → tags（非 text）
+    assert ov["1"]["inputs"]["bpm"] == 90.0
+    assert ov["1"]["inputs"]["keyscale"] == "A minor"
+    assert "text" not in ov["1"]["inputs"]                 # 不誤塞 text
+
+
+def test_build_music_overrides_ace_missing_dna_only_tags():
+    # 缺 bpm/key → 只塞 tags，不塞缺欄、不報錯；music_dna 省略亦同
+    assert M._build_music_overrides(_WF_ACE, "ambient", {})["1"]["inputs"] == {"tags": "ambient"}
+    assert M._build_music_overrides(_WF_ACE, "ambient")["1"]["inputs"] == {"tags": "ambient"}
+
+
+def test_build_music_overrides_ace_bpm_coerced_to_float():
+    ov = M._build_music_overrides(_WF_ACE, "x", {"tempo_bpm": "120"})   # str BPM → float
+    assert ov["1"]["inputs"]["bpm"] == 120.0 and isinstance(ov["1"]["inputs"]["bpm"], float)
+
+
+def test_build_music_overrides_generic_clip_fallback():
+    ov = M._build_music_overrides(_WF_CLIP_MUSIC, "piano", {"tempo_bpm": 72, "key": "C"})
+    assert ov["9"]["inputs"] == {"text": "piano"}          # 非 ACE → 回退通用文字節點塞 text
+
+
 @pytest.mark.asyncio
 async def test_build_music_dna_fallback_when_llm_fails(monkeypatch):
     """製作人 LLM 失敗時回退用影片 DNA，不可炸。"""

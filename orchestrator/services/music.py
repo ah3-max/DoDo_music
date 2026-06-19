@@ -75,7 +75,7 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
     anchor_asset: Optional[Asset] = None
 
     for i in range(MUSIC_CANDIDATES):
-        overrides = _build_music_overrides(route["workflow_json"], music_prompt)
+        overrides = _build_music_overrides(route["workflow_json"], music_prompt, music_dna)
         try:
             paths = await comfy.submit_and_fetch(
                 route["endpoint"], route["workflow_json"], overrides, candidates_dir
@@ -233,9 +233,30 @@ def _music_dna_to_prompt(music_dna: dict) -> str:
     return ", ".join(parts)
 
 
-def _build_music_overrides(workflow: dict, prompt: str) -> dict:
+def _build_music_overrides(workflow: dict, prompt: str, music_dna: dict | None = None) -> dict:
+    """找 music workflow 的文字/條件節點塞值。
+
+    ACE-Step 1.5 為結構化輸入（tags 主提示詞 + bpm/keyscale，欄位名與通用節點不同）；
+    其餘 music 模型回退到通用文字節點。換 music 模型且節點名不同時改這裡（D-005，見
+    workflows/README 節點契約表）。
+    """
     overrides: dict = {}
-    # 嘗試找文字輸入節點（不同 music workflow 節點名稱各異）
+    dna = music_dna or {}
+
+    # ACE-Step 1.5：節點名與欄位名與通用文字節點不同（主提示詞欄是 tags，非 text），
+    # 且吃結構化 bpm/keyscale → B 案完整映射 DNA 的 tempo_bpm/key（S-000 Step 4.5）。
+    ace = [nid for nid, n in workflow.items()
+           if n.get("class_type") == "TextEncodeAceStepAudio1.5"]
+    if ace:
+        inputs: dict = {"tags": prompt}
+        if (b := dna.get("tempo_bpm")) is not None:
+            inputs["bpm"] = float(b)
+        if k := dna.get("key"):
+            inputs["keyscale"] = str(k)
+        overrides[ace[0]] = {"inputs": inputs}
+        return overrides
+
+    # 其他 music workflow：通用文字節點（不同模型節點名稱各異）
     for class_type in ("CLIPTextEncode", "TextInput", "StringInput", "PromptInput"):
         nodes = [nid for nid, n in workflow.items() if n.get("class_type") == class_type]
         if nodes:
@@ -259,7 +280,7 @@ async def _gen_functional_segment(
         variation["mood"] = "gentle closing, " + variation.get("mood", "")
 
     prompt = _music_dna_to_prompt(variation)
-    overrides = _build_music_overrides(route["workflow_json"], prompt)
+    overrides = _build_music_overrides(route["workflow_json"], prompt, variation)
     try:
         paths = await comfy.submit_and_fetch(
             route["endpoint"], route["workflow_json"], overrides, output_dir

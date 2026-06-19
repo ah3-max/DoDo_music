@@ -1,0 +1,17 @@
+{
+  "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "ltx-2.3-22b-dev-fp8.safetensors"}},
+  "2": {"class_type": "LTXAVTextEncoderLoader", "inputs": {"text_encoder": "gemma_3_12B_it_fp4_mixed.safetensors", "ckpt_name": "ltx-2.3-22b-dev-fp8.safetensors", "device": "default"}},
+  "3": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": "cozy coffee shop at night, gentle snow falling outside the window, steam rising softly from the coffee cup, candle flame flickering, warm amber light, subtle slow ambient motion, cinematic"}},
+  "4": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": "static, frozen, no motion, blurry, low quality, distorted, jpeg artifacts, watermark, text, fast motion, camera shake"}},
+  "5": {"class_type": "LoadImage", "inputs": {"image": "s000_frame.png"}},
+  "6": {"class_type": "LTXVImgToVideo", "inputs": {"positive": ["3", 0], "negative": ["4", 0], "vae": ["1", 2], "image": ["5", 0], "width": 832, "height": 480, "length": 97, "batch_size": 1, "strength": 1.0}},
+  "7": {"class_type": "LTXVConditioning", "inputs": {"positive": ["6", 0], "negative": ["6", 1], "frame_rate": 24.0}},
+  "8": {"class_type": "CFGGuider", "inputs": {"model": ["1", 0], "positive": ["7", 0], "negative": ["7", 1], "cfg": 1.0}},
+  "9": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
+  "10": {"class_type": "ManualSigmas", "inputs": {"sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"}},
+  "11": {"class_type": "RandomNoise", "inputs": {"noise_seed": 42}},
+  "12": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["11", 0], "guider": ["8", 0], "sampler": ["9", 0], "sigmas": ["10", 0], "latent_image": ["6", 2]}},
+  "13": {"class_type": "VAEDecode", "inputs": {"samples": ["12", 0], "vae": ["1", 2]}},
+  "14": {"class_type": "CreateVideo", "inputs": {"images": ["13", 0], "fps": 24.0}},
+  "15": {"class_type": "SaveVideo", "inputs": {"video": ["14", 0], "filename_prefix": "s000_ltx_i2v", "format": "auto", "codec": "auto"}}
+}
