@@ -97,6 +97,7 @@ TIMEZONE=            # 選填，預設 Asia/Taipei；排程與時段窗的本地
 - 排程到點若上一輪未完成不可疊跑
 - **狀態語意**：「暫停/等待人工」一律不可用 `status=queue`（主迴圈只撈 queue，會被立刻撈回續跑、繞過 gate）；gate 待審批用 `awaiting`、approve/reject 設回 `queue`（D-038，見 docs 修補方案 F2）
 - **「待上傳」唯一語意＝`status==ready`**；操作者按「上傳完成」即轉終態 `uploaded`（D-041：記 `uploaded_at` 同時 `ready→uploaded`）。主迴圈不撈、advance 跳過、不計佇列深度；retention 仍靠 `uploaded_at` 計時。勿在查詢層補 `uploaded_at IS NULL` 過濾（狀態轉移已根治，補過濾＝第二份漂移源）
+- 新增 PG enum 值又要在 migration 內用它（如回填）：加值那支必包 `op.get_context().autocommit_block()`——alembic 預設整個 `upgrade head` 同一交易，僅拆兩個 migration 不夠，否則 `UnsafeNewEnumValueUsageError`（見 0003/0004 + dev-log 2026-06-19 uploaded §5）
 - 排程/時段窗用 `TIMEZONE` 本地時間，非 UTC：用 `datetime.now(timezone.utc)`／`CronTrigger(timezone=...)` 時務必換算回本地（D-037，見 docs 修補方案 F1）
 - ComfyUI 輸出在它自己的 output；務必由 client 取回複製進專案夾，不可直接依賴 ComfyUI output 位置（D-030）
 - 一次湧入過多任務會卡死：派發前先過並發/用量上限；長時間無回應的子程序由看門狗強制終止並釋放（FR-007/008）
