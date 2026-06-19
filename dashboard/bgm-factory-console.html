@@ -318,6 +318,21 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
 .ibtn.danger{color:var(--err-fg)}
 .ibtn.danger:hover{background:var(--err-bg);border-color:transparent}
 
+/* hardware (硬體監控) */
+.hwcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px}
+.hwcard{border:1px solid var(--n200);border-radius:var(--r-md);padding:12px 14px}
+.hwk{font-size:12px;color:var(--n500);margin-bottom:5px}
+.hwv{font-size:26px;font-weight:700;font-family:var(--mono);line-height:1}
+.hwv span{font-size:13px;font-weight:500;margin-left:2px}
+.hwbar{height:5px;border-radius:3px;background:var(--n100);margin-top:9px;overflow:hidden}
+.hwbar span{display:block;height:100%;border-radius:3px;transition:width .3s}
+.hwsub{font-size:11.5px;color:var(--n500);margin-top:7px;font-family:var(--mono)}
+.hwhd{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.hwsvg{width:100%;height:210px;display:block}
+.hwleg{display:flex;gap:16px;margin-top:10px;font-size:12px;flex-wrap:wrap}
+.hwleg span{display:inline-flex;align-items:center;gap:6px;color:var(--n600)}
+.hwleg span::before{content:"";width:12px;height:3px;border-radius:2px;background:var(--c)}
+
 /* flash log line */
 .flash{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(10px);background:var(--n900);color:#fff;
   font-size:13px;padding:10px 16px;border-radius:var(--r-md);box-shadow:0 8px 24px rgba(15,27,42,.22);opacity:0;pointer-events:none;
@@ -785,17 +800,7 @@ async function openProgress(id){
 $('#backBtn').addEventListener('click', ()=>{ progressJobId=null; switchView('queue'); });
 
 // ── scaffolds ─────────────────────────────────────────────────────────────────
-const SCAFFOLDS = {
-  hardware:{icon:'i-cpu',      title:'硬體監控',   desc:'GPU / CPU / VRAM / 溫度的即時讀數與趨勢。資料由後端低頻取樣後彙整，前端只取已彙整結果（不增加工作站負擔）。', items:['GPU0 / GPU1 算力與 VRAM、CPU、溫度的趨勢圖（30分 / 小時 / 天 / 週 / 月可切換、範圍可設）','即時讀數卡與使用率（<65% 綠、65–85% 橙、>85% 紅）','低頻輪詢更新（每 5–10 秒取一次彙整結果）']}
-};
-function renderScaffold(key){
-  const s = SCAFFOLDS[key];
-  $('#view-'+key).innerHTML = `<div class="scaffold">
-    <div class="sh">${icon(s.icon)}<b>${s.title}</b><span class="tag-soon">待建置</span></div>
-    <p>${s.desc}</p>
-    <ul>${s.items.map(item=>`<li>${item}</li>`).join('')}</ul>
-  </div>`;
-}
+// （八個 view 皆已接真 API；S-026 完成後移除 scaffold 機制）
 // ── settings views (config) — S-026 Unit A ─────────────────────────────────────
 const LEVELS = [
   {key:'cpu_light',       label:'CPU 輕量'},
@@ -1023,11 +1028,58 @@ async function renderRoles(){
     </div>`;
 }
 
+// 02 硬體監控 ────────────────────────────────────────────────
+let _hwTimer = null, _hwGran = '30m';
+const HW_GRANS = [['30m','30分'],['1h','時'],['1d','天'],['1w','週'],['1mo','月']];
+const _hwColor = p => p>85?'var(--err-fg)':p>65?'var(--orange-dark)':'var(--ok-fg)';
+function _hwCard(label, pct, sub){
+  pct = pct||0;
+  return `<div class="hwcard"><div class="hwk">${label}</div>
+    <div class="hwv" style="color:${_hwColor(pct)}">${pct.toFixed(0)}<span>%</span></div>
+    <div class="hwbar"><span style="width:${Math.min(100,pct)}%;background:${_hwColor(pct)}"></span></div>
+    ${sub?`<div class="hwsub">${sub}</div>`:''}</div>`;
+}
+async function _hwRealtime(){
+  let d; try{ ({data:d}=await api('GET','/api/hardware?granularity=realtime')); }catch(e){ return; }
+  const host=$('#hw-cards'); if(!host) return;   // 已離開硬體頁
+  const cards=[_hwCard('CPU', d.cpu_pct), _hwCard('RAM', d.ram_pct)];
+  (d.gpus||[]).forEach(g=>cards.push(_hwCard(`GPU${g.index} ${g.name||''}`.trim(), g.util_pct,
+    `VRAM ${(g.vram_used_mb/1024).toFixed(1)}/${(g.vram_total_mb/1024).toFixed(0)}GB · ${g.temp_c}°C`)));
+  if(!(d.gpus||[]).length) cards.push(`<div class="hwcard"><div class="hwk">GPU</div><div class="hwsub" style="margin-top:8px">此機目前無 GPU 讀數（nvidia-smi 無輸出）</div></div>`);
+  host.innerHTML=cards.join('');
+}
+function _hwChart(series){
+  if(!series.length) return `<div class="note">尚無歷史取樣資料（後端約每分鐘取樣一次，稍候即有趨勢）。</div>`;
+  const W=720,H=210,L=30,B=20,T=10,Rp=8, n=series.length;
+  const x=i=> L + (n<=1?(W-L-Rp)/2:i*(W-L-Rp)/(n-1));
+  const y=v=> T + (100-Math.max(0,Math.min(100,v)))*(H-T-B)/100;
+  const poly=(get,c)=>`<polyline points="${series.map((b,i)=>`${x(i).toFixed(1)},${y(get(b)).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  const grid=[0,50,100].map(v=>`<line x1="${L}" y1="${y(v)}" x2="${W-Rp}" y2="${y(v)}" stroke="var(--n200)" stroke-width="1"/><text x="0" y="${y(v)+3}" font-size="9" fill="var(--n400)">${v}</text>`).join('');
+  const gpuIdx=[...new Set(series.flatMap(b=>(b.gpus||[]).map(g=>g.index)))].sort((a,b)=>a-b);
+  const gpuC=['var(--orange)','#9333EA','#0EA5E9'];
+  const gpuLines=gpuIdx.map((gi,k)=>poly(b=>{const g=(b.gpus||[]).find(x=>x.index===gi);return g?g.util:0;}, gpuC[k%gpuC.length])).join('');
+  const leg=`<div class="hwleg"><span style="--c:var(--green)">CPU</span><span style="--c:var(--wait-fg)">RAM</span>${gpuIdx.map((gi,k)=>`<span style="--c:${gpuC[k%gpuC.length]}">GPU${gi} 使用率</span>`).join('')}</div>`;
+  return `<svg viewBox="0 0 ${W} ${H}" class="hwsvg" preserveAspectRatio="none">${grid}${poly(b=>b.cpu&&b.cpu.avg||0,'var(--green)')}${poly(b=>b.ram&&b.ram.avg||0,'var(--wait-fg)')}${gpuLines}</svg>${leg}`;
+}
+async function _hwTrend(){
+  const host=$('#hw-chart'); if(!host) return;
+  let d; try{ ({data:d}=await api('GET',`/api/hardware?granularity=${_hwGran}`)); }catch(e){ host.innerHTML=`<div class="note">讀取失敗：${e.message}</div>`; return; }
+  host.innerHTML=_hwChart(d.series||[]);
+}
+async function renderHardware(){
+  $('#view-hardware').innerHTML=`<div class="phead"><div><h1>硬體監控</h1><p>GPU / CPU / VRAM / 溫度即時讀數與趨勢。後端低頻取樣彙整、前端低頻取結果，不增工作站負擔（D-026/D-027）。</p></div></div>
+    <div class="card"><p class="card-h">即時讀數</p><div class="hwcards" id="hw-cards"><div class="note">讀取中⋯</div></div></div>
+    <div class="card"><div class="hwhd"><p class="card-h" style="margin:0">使用率趨勢</p><div class="seg3" id="hw-gran">${HW_GRANS.map(([k,l])=>`<button class="seg3b ${k===_hwGran?'on auto':''}" data-g="${k}">${l}</button>`).join('')}</div></div><div id="hw-chart"><div class="note">讀取中⋯</div></div></div>`;
+  _hwRealtime(); _hwTrend();
+  if(_hwTimer) clearInterval(_hwTimer);
+  _hwTimer=setInterval(_hwRealtime, 10000);   // 低頻輪詢即時卡（D-027）
+}
+
 // ── view renderers map + dispatch (render-on-open) ──────────────────────────────
-const VIEW_RENDERERS={windows:renderWindows,gates:renderGates,stoploss:renderStoploss,schedule:renderSchedule,retention:renderRetention,roles:renderRoles};
+const VIEW_RENDERERS={hardware:renderHardware,windows:renderWindows,gates:renderGates,stoploss:renderStoploss,schedule:renderSchedule,retention:renderRetention,roles:renderRoles};
 function renderActive(key){
+  if(_hwTimer){ clearInterval(_hwTimer); _hwTimer=null; }   // 離開任一頁即停止硬體輪詢
   if(VIEW_RENDERERS[key]) VIEW_RENDERERS[key]();
-  else if(SCAFFOLDS[key]) renderScaffold(key);
 }
 
 // ── settings: delegated handlers (attached once; survive re-render) ──────────────
@@ -1103,6 +1155,14 @@ $('#view-roles').addEventListener('click', async e=>{
       flash('已新增路由'); renderRoles();
     }
   }catch(err){ flash('操作失敗：'+err.message); }
+});
+// 02 硬體監控：趨勢粒度切換
+$('#view-hardware').addEventListener('click', e=>{
+  const b=e.target.closest('.seg3b[data-g]'); if(!b) return;
+  _hwGran=b.dataset.g;
+  b.parentElement.querySelectorAll('.seg3b').forEach(x=>x.className='seg3b');
+  b.className='seg3b on auto';
+  _hwTrend();
 });
 
 // ── nav / view switching ──────────────────────────────────────────────────────

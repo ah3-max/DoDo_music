@@ -3,13 +3,17 @@ API-030：硬體監控（即時 + 趨勢）
 API-031：動作紀錄
 
 硬體資料由後端低頻取樣 + 快取（D-026），前端低頻取已彙整結果（不增工作站負擔）。
+即時讀數走 _hw_cache（TTL）；歷史趨勢由排程器每 HW_SAMPLE_INTERVAL_SECS 取樣寫
+hardware_sample（S-026 Unit C），GET 時依粒度在 Python 端分桶彙整。
 """
 import asyncio
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from orchestrator.models.session import get_db
@@ -17,10 +21,23 @@ from orchestrator.models.session import get_db
 router = APIRouter(tags=["hardware"])
 logger = logging.getLogger(__name__)
 
-# 硬體讀數快取（低頻取樣，D-026）
+# 取樣與保留參數（D-026/D-027：低頻、不增負擔）
+HW_SAMPLE_INTERVAL_SECS = 60
+HW_RETENTION_DAYS = 35
+
+# 即時讀數快取（低頻取樣，D-026）
 _hw_cache: Dict[str, Any] = {}
 _hw_cache_ts: float = 0.0
 _hw_cache_ttl: float = 15.0  # 秒
+
+# 粒度 → (每桶秒數, 桶數)；窗 = 桶數 × 每桶秒數
+_GRAN: Dict[str, Tuple[int, int]] = {
+    "30m": (1800, 48),      # 24 小時
+    "1h":  (3600, 48),      # 2 天
+    "1d":  (86400, 30),     # 30 天
+    "1w":  (604800, 26),    # ~半年
+    "1mo": (2592000, 12),   # 12 個月（30 天/桶）
+}
 
 # 動作紀錄（記憶體 ring buffer，生產環境可改寫 DB）
 _action_log: List[Dict[str, Any]] = []
@@ -28,7 +45,6 @@ _LOG_MAX = 500
 
 
 def append_log(action: str, detail: str = "", job_id: Optional[str] = None):
-    from datetime import datetime, timezone
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "action": action,
@@ -82,9 +98,77 @@ async def _sample_hardware() -> Dict[str, Any]:
     return result
 
 
+async def sample_and_store(db: AsyncSession) -> None:
+    """排程器呼叫：取一次樣寫入 hardware_sample，並裁剪保留窗外的舊樣本。"""
+    from orchestrator.models.db import HardwareSample
+
+    sample = await _sample_hardware()
+    db.add(HardwareSample(
+        cpu_pct=sample["cpu_pct"],
+        ram_pct=sample["ram_pct"],
+        gpus=sample["gpus"],
+    ))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=HW_RETENTION_DAYS)
+    await db.execute(delete(HardwareSample).where(HardwareSample.ts < cutoff))
+    await db.commit()
+
+
+def _stat(vals: List[float]) -> Dict[str, float]:
+    if not vals:
+        return {"avg": 0.0, "min": 0.0, "max": 0.0}
+    return {
+        "avg": round(sum(vals) / len(vals), 1),
+        "min": round(min(vals), 1),
+        "max": round(max(vals), 1),
+    }
+
+
+def _aggregate(rows, bucket_secs: int, n_buckets: int, now_ts: float) -> List[Dict[str, Any]]:
+    """把樣本列依桶寬分桶，回傳每桶 cpu/ram 的 avg/min/max 與各 GPU 平均。"""
+    start = now_ts - bucket_secs * n_buckets
+    buckets: Dict[int, Dict[str, Any]] = {}
+    for r in rows:
+        ts = r.ts.timestamp()
+        bi = int((ts - start) // bucket_secs)
+        if bi < 0 or bi >= n_buckets:
+            continue
+        b = buckets.setdefault(bi, {"cpu": [], "ram": [], "gpus": {}})
+        b["cpu"].append(r.cpu_pct)
+        b["ram"].append(r.ram_pct)
+        for g in (r.gpus or []):
+            gi = g.get("index")
+            gb = b["gpus"].setdefault(gi, {"name": g.get("name", ""), "util": [], "vram_pct": [], "temp": []})
+            gb["util"].append(g.get("util_pct", 0))
+            tot = g.get("vram_total_mb") or 0
+            gb["vram_pct"].append(100.0 * g.get("vram_used_mb", 0) / tot if tot else 0)
+            gb["temp"].append(g.get("temp_c", 0))
+
+    series: List[Dict[str, Any]] = []
+    for bi in sorted(buckets):
+        b = buckets[bi]
+        gpus = []
+        for gi in sorted(b["gpus"], key=lambda x: (x is None, x)):
+            gb = b["gpus"][gi]
+            gpus.append({
+                "index": gi,
+                "name": gb["name"],
+                "util": round(sum(gb["util"]) / len(gb["util"]), 1) if gb["util"] else 0,
+                "vram_pct": round(sum(gb["vram_pct"]) / len(gb["vram_pct"]), 1) if gb["vram_pct"] else 0,
+                "temp": round(max(gb["temp"]), 1) if gb["temp"] else 0,
+            })
+        series.append({
+            "t": datetime.fromtimestamp(start + bi * bucket_secs, timezone.utc).isoformat(),
+            "cpu": _stat(b["cpu"]),
+            "ram": _stat(b["ram"]),
+            "gpus": gpus,
+        })
+    return series
+
+
 @router.get("/api/hardware")
 async def get_hardware(
     granularity: str = Query("realtime", regex="^(realtime|30m|1h|1d|1w|1mo)$"),
+    db: AsyncSession = Depends(get_db),
 ):
     global _hw_cache, _hw_cache_ts
     now = time.time()
@@ -95,8 +179,17 @@ async def get_hardware(
             _hw_cache_ts = now
         return {"data": _hw_cache}
 
-    # 歷史趨勢：v1 先回空陣列（S-026 實作完整版）
-    return {"data": {"granularity": granularity, "series": []}}
+    # 歷史趨勢：查 hardware_sample，依粒度分桶彙整（S-026 Unit C）
+    from orchestrator.models.db import HardwareSample
+    bucket_secs, n_buckets = _GRAN[granularity]
+    window_start = datetime.now(timezone.utc) - timedelta(seconds=bucket_secs * n_buckets)
+    rows = (await db.execute(
+        select(HardwareSample)
+        .where(HardwareSample.ts >= window_start)
+        .order_by(HardwareSample.ts)
+    )).scalars().all()
+    series = _aggregate(rows, bucket_secs, n_buckets, now)
+    return {"data": {"granularity": granularity, "series": series}}
 
 
 @router.get("/api/logs")

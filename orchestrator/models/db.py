@@ -348,3 +348,21 @@ class SystemKv(Base):
 
     key = Column(String(50), primary_key=True)
     value = Column(Text, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# hardware_sample  (S-026 Unit C：硬體低頻取樣，供 K 線歷史趨勢)
+# ---------------------------------------------------------------------------
+
+class HardwareSample(Base):
+    __tablename__ = "hardware_sample"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ts = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    cpu_pct = Column(Float, nullable=False)
+    ram_pct = Column(Float, nullable=False)
+    gpus = Column(JSONB, nullable=False, default=list)
+
+    __table_args__ = (
+        Index("ix_hardware_sample_ts", "ts"),
+    )

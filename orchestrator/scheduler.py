@@ -150,6 +150,9 @@ class SchedulerService:
         # 即使建任務排程關閉也照常清理（其開關由 RetentionConfig.enabled 控制）。
         self._apply_retention_sweep(sched)
 
+        # 硬體低頻取樣（S-026 Unit C / D-026）：獨立 interval job，常駐取樣供 K 線。
+        self._apply_hardware_sampler(sched)
+
         # 先移除舊 job（若有）
         if sched.get_job("daily_create_job"):
             sched.remove_job("daily_create_job")
@@ -265,6 +268,37 @@ class SchedulerService:
 
         async with AsyncSessionLocal() as db:
             await run_retention_sweep(db)
+
+    # ------------------------------------------------------------------
+    # S-026 Unit C：硬體低頻取樣排程
+    # ------------------------------------------------------------------
+
+    def _apply_hardware_sampler(self, sched) -> None:
+        """註冊/更新硬體低頻取樣 job（IntervalTrigger，常駐）。"""
+        from apscheduler.triggers.interval import IntervalTrigger  # type: ignore
+        from orchestrator.api.hardware import HW_SAMPLE_INTERVAL_SECS
+
+        if sched.get_job("hardware_sampler"):
+            sched.remove_job("hardware_sampler")
+        sched.add_job(
+            self._run_hardware_sample,
+            trigger=IntervalTrigger(seconds=HW_SAMPLE_INTERVAL_SECS),
+            id="hardware_sampler",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        logger.info(
+            "SchedulerService: hardware sampler every %ds", HW_SAMPLE_INTERVAL_SECS
+        )
+
+    async def _run_hardware_sample(self) -> None:
+        """低頻觸發：取樣硬體讀數寫入 hardware_sample，並裁剪過舊樣本。"""
+        from orchestrator.models.session import AsyncSessionLocal
+        from orchestrator.api.hardware import sample_and_store
+
+        async with AsyncSessionLocal() as db:
+            await sample_and_store(db)
 
 
 _scheduler_service: Optional[SchedulerService] = None
