@@ -591,6 +591,20 @@ bgm-factory/
 
 ---
 
+### 比測台／統一實驗平台（試作；FR-100，S-035~S-041）
+
+產線旁路工具，四頁同條件比測；對齊規劃 `docs/2026-06-19_比測台-統一實驗平台-開發規劃.md`（Phase 0→3、D-A~D-E）。**設計＋計畫，非既成**；先用 `FakeComfy`/`FakeLLM` 開發純邏輯，真生成待 S-000 Step4/5 固化 workflow + seed。每完成一個可驗收單元即 commit、引用對應 FR-100／S-0xx。
+
+- **S-035 後端引擎地基**（本軌起點）：`bench_run`/`bench_result` 資料模型 + alembic migration；`orchestrator/services/bench.py::run_bench`（同條件鎖定→各模型跑一次→落 `storage/_bench/`→算指標→寫庫，**單模型失敗隔離**）；`_bench/` 落點 helper。**驗收：** `FakeComfy` 單元測綠（多模型各跑、同條件鎖定、失敗隔離、影片首尾相似度指標、`_bench` 落點不在任何 `project_dir` 下）｜`_bench/` 天生不被 retention 清（不在 `project_dir`、非 `Asset`）｜比測紀錄 soft delete、不硬刪。
+- **S-036 比測 API**：`/api/bench/*`（建/查 run、列 results、從 `comfy_workflow` 選模型），`{data,error}` 格式。
+- **S-037 Dashboard 四頁骨架 + 影片頁比較**：四頁切換、輸入三來源、共同條件鎖定、並排比較 + 指標卡（綁 S-026）。
+- **S-038 圖/樂頁指標**：圖片評審 role 打分／prompt 貼合；音樂 LUFS／可循環（依賴 S-022）；`seam_gap` formalize 成獨立函式。
+- **S-039 從專案提取**：撈**已完成 job**（D-D）的即時詞／DNA／圖影音資源當比測輸入。
+- **S-040 重新生成（gen pager）**：四頁 gen1 vs genN 前後對比 + 保留較佳；連續自動重生接停損（`stoploss`）。
+- **S-041 選材情報頁**：Web 趨勢（D-A）建熱點清單→命中評分（精準／覆蓋）→主題「展開預覽」（草稿 DNA）→採用主題建 job。
+
+---
+
 ## 4. 測試策略
 
 ### 4.1 測試範圍

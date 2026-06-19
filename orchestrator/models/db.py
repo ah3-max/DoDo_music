@@ -366,3 +366,67 @@ class HardwareSample(Base):
     __table_args__ = (
         Index("ix_hardware_sample_ts", "ts"),
     )
+
+
+# ---------------------------------------------------------------------------
+# bench_run / bench_result  (比測台 / 統一實驗平台；S-035 / FR-100)
+# ---------------------------------------------------------------------------
+# 產線旁路工具：對多模型／LLM 用「相同條件」各跑一次、比指標、產生切換建議。
+# 不是七階段第八站，主迴圈不撈。產物落 storage/_bench/（services/bench.py），
+# 不進 projects/、不登記為 Asset → retention（D-034）天生 walk 不到、不清；
+# 比測紀錄 soft delete（status→archived），絕不硬刪（NG-008）。
+
+class BenchRun(Base):
+    __tablename__ = "bench_run"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    task_type = Column(
+        Enum("intel", "image", "video", "music", name="bench_task_type"),
+        nullable=False,
+    )
+    input_source = Column(
+        Enum("manual", "project", "trending", name="bench_input_source"),
+        nullable=False, default="manual",
+    )
+    input_ref = Column(Text, nullable=True)              # job_id（project）/ 主題 / null
+    # 鎖定的共同條件（seed/長度/解析度/prompt/調速/簡報/熱點清單版本…）：相同條件比對的依據
+    conditions = Column(JSONB, nullable=False, default=dict)
+    winner_ref = Column(Text, nullable=True)             # 勝者 workflow_id 或 role/model（人工填，D-E）
+    note = Column(Text, nullable=True)                   # 勝者理由
+    # soft delete（NG-008）：比測紀錄不硬刪，狀態改 archived
+    status = Column(
+        Enum("active", "archived", name="bench_run_status"),
+        nullable=False, default="active",
+    )
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    results = relationship("BenchResult", back_populates="run")
+
+    __table_args__ = (
+        Index("ix_bench_run_task_type", "task_type"),
+        Index("ix_bench_run_status", "status"),
+    )
+
+
+class BenchResult(Base):
+    __tablename__ = "bench_result"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    run_id = Column(UUID(as_uuid=False), ForeignKey("bench_run.id"), nullable=False)
+    model_ref = Column(Text, nullable=False)             # workflow_id（生成）/ provider+model（LLM）
+    gen_index = Column(Integer, nullable=False, default=0)   # 重新生成世代（S-040 用；本單元恆 0）
+    # storage/_bench/<run_id>/<model>/genN/ 之下的產物絕對路徑陣列
+    output_paths = Column(JSONB, nullable=False, default=list)
+    metrics = Column(JSONB, nullable=False, default=dict)   # 各頁指標：frame_similarity/seam/評審分/命中…
+    elapsed_secs = Column(Float, nullable=True)
+    status = Column(
+        Enum("queued", "running", "done", "failed", name="bench_result_status"),
+        nullable=False, default="queued",
+    )
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    run = relationship("BenchRun", back_populates="results")
+
+    __table_args__ = (
+        Index("ix_bench_result_run_id", "run_id"),
+    )
