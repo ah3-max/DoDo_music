@@ -1053,13 +1053,31 @@ function _hwChart(series){
   const W=720,H=210,L=30,B=20,T=10,Rp=8, n=series.length;
   const x=i=> L + (n<=1?(W-L-Rp)/2:i*(W-L-Rp)/(n-1));
   const y=v=> T + (100-Math.max(0,Math.min(100,v)))*(H-T-B)/100;
-  const poly=(get,c)=>`<polyline points="${series.map((b,i)=>`${x(i).toFixed(1)},${y(get(b)).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
   const grid=[0,50,100].map(v=>`<line x1="${L}" y1="${y(v)}" x2="${W-Rp}" y2="${y(v)}" stroke="var(--n200)" stroke-width="1"/><text x="0" y="${y(v)+3}" font-size="9" fill="var(--n400)">${v}</text>`).join('');
+  // 類股票 K 線：每桶每系列畫一根「高低條」(min→max 實體 + avg 中線標記)，系列間水平微偏移分組（FR-070）。
+  // CPU/RAM/GPU util 後端皆已回 {avg,min,max}（_aggregate）→ 直接畫高低範圍，不再丟棄 min/max。
   const gpuIdx=[...new Set(series.flatMap(b=>(b.gpus||[]).map(g=>g.index)))].sort((a,b)=>a-b);
   const gpuC=['var(--orange)','#9333EA','#0EA5E9'];
-  const gpuLines=gpuIdx.map((gi,k)=>poly(b=>{const g=(b.gpus||[]).find(x=>x.index===gi);return g?g.util:0;}, gpuC[k%gpuC.length])).join('');
-  const leg=`<div class="hwleg"><span style="--c:var(--green)">CPU</span><span style="--c:var(--wait-fg)">RAM</span>${gpuIdx.map((gi,k)=>`<span style="--c:${gpuC[k%gpuC.length]}">GPU${gi} 使用率</span>`).join('')}</div>`;
-  return `<svg viewBox="0 0 ${W} ${H}" class="hwsvg" preserveAspectRatio="none">${grid}${poly(b=>b.cpu&&b.cpu.avg||0,'var(--green)')}${poly(b=>b.ram&&b.ram.avg||0,'var(--wait-fg)')}${gpuLines}</svg>${leg}`;
+  const cols=[
+    {label:'CPU', color:'var(--green)', stat:b=>b.cpu},
+    {label:'RAM', color:'var(--wait-fg)', stat:b=>b.ram},
+    ...gpuIdx.map((gi,k)=>({label:`GPU${gi} 使用率`, color:gpuC[k%gpuC.length],
+      stat:b=>{const g=(b.gpus||[]).find(x=>x.index===gi); return g?g.util:null;}})),
+  ];
+  const S=cols.length;
+  const step = n<=1 ? (W-L-Rp) : (W-L-Rp)/(n-1);
+  const slotW = Math.min(step*0.86, 34);            // 每桶可用寬（夾上限，低桶數不爆寬）
+  const barW = Math.max(1.4, slotW/S*0.82);         // 每系列條寬（組內留縫）
+  const candles=series.map((b,i)=> cols.map((c,k)=>{
+    const s=c.stat(b); if(!s) return '';            // 該桶缺此系列（如缺 GPU 讀數）→ 跳過，不破版
+    const left=x(i)+(k-(S-1)/2)*(slotW/S)-barW/2;
+    const yHi=y(s.max), h=Math.max(0.8, y(s.min)-yHi);   // min→max 實體（單點桶夾最小高度仍可見）
+    const yAvg=y(s.avg).toFixed(1);
+    return `<rect x="${left.toFixed(1)}" y="${yHi.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${c.color}" fill-opacity="0.34" stroke="${c.color}" stroke-width="1" vector-effect="non-scaling-stroke"/>`
+      + `<line x1="${left.toFixed(1)}" y1="${yAvg}" x2="${(left+barW).toFixed(1)}" y2="${yAvg}" stroke="${c.color}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  }).join('')).join('');
+  const leg=`<div class="hwleg">${cols.map(c=>`<span style="--c:${c.color}">${c.label}</span>`).join('')}</div>`;
+  return `<svg viewBox="0 0 ${W} ${H}" class="hwsvg" preserveAspectRatio="none">${grid}${candles}</svg>${leg}`;
 }
 async function _hwTrend(){
   const host=$('#hw-chart'); if(!host) return;

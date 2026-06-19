@@ -124,7 +124,11 @@ def _stat(vals: List[float]) -> Dict[str, float]:
 
 
 def _aggregate(rows, bucket_secs: int, n_buckets: int, now_ts: float) -> List[Dict[str, Any]]:
-    """把樣本列依桶寬分桶，回傳每桶 cpu/ram 的 avg/min/max 與各 GPU 平均。"""
+    """把樣本列依桶寬分桶，回傳每桶 cpu/ram/GPU util 的 avg/min/max（供前端 K 線高低範圍）。
+
+    cpu/ram/各 GPU util 皆回 {avg,min,max}；GPU vram_pct 取桶內平均、temp 取桶內 max
+    （刻意看峰值溫度，非平均），此行為由 tests/test_hardware.py 鎖定。
+    """
     start = now_ts - bucket_secs * n_buckets
     buckets: Dict[int, Dict[str, Any]] = {}
     for r in rows:
@@ -152,7 +156,7 @@ def _aggregate(rows, bucket_secs: int, n_buckets: int, now_ts: float) -> List[Di
             gpus.append({
                 "index": gi,
                 "name": gb["name"],
-                "util": round(sum(gb["util"]) / len(gb["util"]), 1) if gb["util"] else 0,
+                "util": _stat(gb["util"]),   # {avg,min,max}：GPU 使用率 K 線高低範圍（gap①，唯一消費者是前端 _hwChart）
                 "vram_pct": round(sum(gb["vram_pct"]) / len(gb["vram_pct"]), 1) if gb["vram_pct"] else 0,
                 "temp": round(max(gb["temp"]), 1) if gb["temp"] else 0,
             })
