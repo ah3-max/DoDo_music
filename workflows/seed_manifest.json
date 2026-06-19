@@ -5,25 +5,25 @@
     {
       "name": "qwen_image_v1",
       "task_type": "image",
-      "file": "image/qwen_image.PLACEHOLDER.json",
+      "file": "image/qwen_image.json",
       "model_length_secs": 0,
       "genre": null,
       "priority": 0,
       "description": "Qwen-Image 咖啡廳場景生圖（首選，研究 §1）"
     },
     {
-      "name": "ltx_i2v_v1",
+      "name": "wan_flf2v_v1",
       "task_type": "video",
-      "file": "video/ltx_i2v.PLACEHOLDER.json",
-      "model_length_secs": 10,
+      "file": "video/wan_flf2v.json",
+      "model_length_secs": 5,
       "genre": null,
       "priority": 0,
-      "description": "LTX-Video 2.3 圖生影片、首尾幀可循環（首選，研究 §2）"
+      "description": "Wan 2.2 FLF2V 圖生影片、首=尾同源循環（比測勝者 seam 0.0104）"
     },
     {
       "name": "ace_step_v1",
       "task_type": "music",
-      "file": "music/ace_step.PLACEHOLDER.json",
+      "file": "music/ace_step.json",
       "model_length_secs": 600,
       "genre": null,
       "priority": 0,
