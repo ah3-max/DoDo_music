@@ -256,6 +256,54 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
 .scaffold li{margin:4px 0}
 .tag-soon{font-family:var(--mono);font-size:10.5px;background:var(--orange-100);color:var(--orange-dark);padding:2px 8px;border-radius:20px;font-weight:500;margin-left:auto}
 
+/* settings (config views) */
+.setlist{display:flex;flex-direction:column}
+.setrow{display:flex;align-items:center;gap:16px;padding:14px 2px;border-bottom:1px solid var(--n100);flex-wrap:wrap}
+.setrow:last-child{border-bottom:0}
+.setlabel{min-width:132px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.setlabel b{font-size:14px;font-weight:600}
+.setlabel .sub{font-size:12px;color:var(--n500);font-weight:400}
+.setctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1}
+.fld{font-family:inherit;font-size:13px;color:var(--n900);background:var(--n0);border:1px solid var(--n300);border-radius:var(--r-sm);padding:7px 10px}
+.fld:focus{outline:2px solid var(--green);outline-offset:0;border-color:var(--green)}
+.fld.tinp{width:108px}
+.fld.ninp{width:78px}
+.fld:disabled{background:var(--n100);color:var(--n400)}
+.dash{color:var(--n400)}
+.lvls{display:inline-flex;gap:14px;flex-wrap:wrap;margin-left:4px}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--n600);cursor:pointer;user-select:none}
+.chk input{width:15px;height:15px;accent-color:var(--green)}
+.seg3{display:inline-flex;border:1px solid var(--n300);border-radius:var(--r-md);overflow:hidden}
+.seg3b{font-family:inherit;font-size:12.5px;font-weight:600;padding:7px 14px;background:var(--n0);color:var(--n500);border:0;border-left:1px solid var(--n200);cursor:pointer;transition:background .12s,color .12s}
+.seg3b:first-child{border-left:0}
+.seg3b:hover:not(:disabled):not(.on){background:var(--n100)}
+.seg3b:disabled{cursor:not-allowed;opacity:.9}
+.seg3b.on.off{background:var(--idle-bg);color:var(--idle-fg)}
+.seg3b.on.manual{background:var(--run-bg);color:var(--run-fg)}
+.seg3b.on.auto{background:var(--ok-bg);color:var(--ok-fg)}
+.lockchip{font-family:var(--mono);font-size:10px;background:var(--n100);color:var(--n500);padding:1px 6px;border-radius:20px}
+.sw{position:relative;display:inline-flex;align-items:center;cursor:pointer}
+.sw input{position:absolute;opacity:0;width:0;height:0}
+.sw .track{width:40px;height:22px;border-radius:20px;background:var(--n300);transition:background .15s;position:relative;flex:none}
+.sw .track::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:var(--shadow-sm)}
+.sw input:checked + .track{background:var(--green)}
+.sw input:checked + .track::after{transform:translateX(18px)}
+.sw input:focus-visible + .track{outline:2px solid var(--green);outline-offset:2px}
+.slline{display:flex;align-items:center;gap:12px}
+.sllbl{font-size:12.5px;color:var(--n500);min-width:64px}
+.sl{flex:1;min-width:130px;max-width:260px;accent-color:var(--green)}
+.slval{font-family:var(--mono);font-size:13px;color:var(--n700);min-width:58px}
+.curwin{font-family:var(--mono);font-size:10.5px;background:var(--green-100);color:var(--green-dark);padding:1px 7px;border-radius:20px}
+.setnote{font-size:12.5px;color:var(--n500);background:var(--n50);border:1px dashed var(--n300);border-radius:var(--r-md);padding:11px 14px;margin-top:16px;line-height:1.6}
+.setnote b{color:var(--n700)}
+.setnote code{font-family:var(--mono);font-size:12px;background:var(--n100);padding:1px 5px;border-radius:5px}
+.loglist{display:flex;flex-direction:column}
+.logrow{display:flex;gap:12px;align-items:baseline;font-size:12.5px;padding:6px 2px;border-bottom:1px solid var(--n100)}
+.logrow:last-child{border-bottom:0}
+.logt{color:var(--n400);flex:none}
+.loga{color:var(--n700);font-weight:600;flex:none;min-width:128px}
+.logd{color:var(--n500);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 /* flash log line */
 .flash{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(10px);background:var(--n900);color:#fff;
   font-size:13px;padding:10px 16px;border-radius:var(--r-md);box-shadow:0 8px 24px rgba(15,27,42,.22);opacity:0;pointer-events:none;
@@ -335,6 +383,7 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
       <button class="nav-i" data-view="roles"><span class="num">05</span><svg class="ic"><use href="#i-layers"/></svg>角色 / 模型</button>
       <button class="nav-i" data-view="stoploss"><span class="num">06</span><svg class="ic"><use href="#i-sliders"/></svg>迭代停損</button>
       <button class="nav-i" data-view="schedule"><span class="num">07</span><svg class="ic"><use href="#i-calendar"/></svg>排程</button>
+      <button class="nav-i" data-view="retention"><span class="num">08</span><svg class="ic"><use href="#i-folder"/></svg>保留清理</button>
     </nav>
     <div class="side-foot"><span class="dot live"></span>產線運作中 · v1.0</div>
   </aside>
@@ -419,6 +468,7 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
       <section class="view" id="view-roles" aria-label="角色 / 模型"></section>
       <section class="view" id="view-stoploss" aria-label="迭代停損"></section>
       <section class="view" id="view-schedule" aria-label="排程"></section>
+      <section class="view" id="view-retention" aria-label="保留清理"></section>
 
     </main>
   </div>
@@ -723,11 +773,7 @@ $('#backBtn').addEventListener('click', ()=>{ progressJobId=null; switchView('qu
 // ── scaffolds ─────────────────────────────────────────────────────────────────
 const SCAFFOLDS = {
   hardware:{icon:'i-cpu',      title:'硬體監控',   desc:'GPU / CPU / VRAM / 溫度的即時讀數與趨勢。資料由後端低頻取樣後彙整，前端只取已彙整結果（不增加工作站負擔）。', items:['GPU0 / GPU1 算力與 VRAM、CPU、溫度的趨勢圖（30分 / 小時 / 天 / 週 / 月可切換、範圍可設）','即時讀數卡與使用率（<65% 綠、65–85% 橙、>85% 紅）','低頻輪詢更新（每 5–10 秒取一次彙整結果）']},
-  windows :{icon:'i-clock',    title:'時段資源',   desc:'尖峰 / 中間 / 離峰三段時段窗，綁定可使用的任務級別（CPU 輕量 / GPU 互動 / GPU 重型）。', items:['三列起訖時間選擇器 + 三個級別勾選框','「目前時段」即時標示','即時生效、無送出按鈕（離峰仍須允許 CPU 輕量）']},
-  gates   :{icon:'i-shield',   title:'關卡審批',   desc:'四道 Gate 的開關與待審批項目。每關三模式：關閉 / 手動審批 / 自動判定；「上傳前」固定為手動。', items:['4 個 Gate 三模式切換（關閉灰 / 手動橙 / 自動綠）','待審批列表 + 通過 / 退回 動作','空狀態：目前沒有待審批項目']},
-  roles   :{icon:'i-layers',   title:'角色 / 模型', desc:'三層登錄表：角色 → 供應商 → 模型，以及供應商與金鑰管理。換模型 / 分機只改表，主流程零改動。', items:['角色表（趨勢分析師 / 製作人 / 評審 / 提示詞工程師 / 文案）','供應商表（名稱 / 端點 / 金鑰 / 模型清單）','換供應商時模型自動設為該供應商首個']},
-  stoploss:{icon:'i-sliders',  title:'迭代停損',   desc:'每個自迭代迴圈設定最多次數與最多時間，避免反覆生成無限佔用共用 GPU。', items:['每迴圈兩個 slider（次數 1–20、時間 1–90 分）','拖動即時更新右側讀數','超過上限自動停止並標記任務']},
-  schedule:{icon:'i-calendar', title:'排程',       desc:'自動排程開關、每日起跑時間、下一輪顯示與動作紀錄。', items:['啟用 toggle + 每日起跑時間（預設 02:00）','下一輪時間與目前時段顯示','動作紀錄 log（反向時序）']}
+  roles   :{icon:'i-layers',   title:'角色 / 模型', desc:'三層登錄表：角色 → 供應商 → 模型，以及供應商與金鑰管理。換模型 / 分機只改表，主流程零改動。', items:['角色表（趨勢分析師 / 製作人 / 評審 / 提示詞工程師 / 文案）','供應商表（名稱 / 端點 / 金鑰 / 模型清單）','換供應商時模型自動設為該供應商首個']}
 };
 function renderScaffold(key){
   const s = SCAFFOLDS[key];
@@ -737,13 +783,190 @@ function renderScaffold(key){
     <ul>${s.items.map(item=>`<li>${item}</li>`).join('')}</ul>
   </div>`;
 }
-Object.keys(SCAFFOLDS).forEach(renderScaffold);
+// ── settings views (config) — S-026 Unit A ─────────────────────────────────────
+const LEVELS = [
+  {key:'cpu_light',       label:'CPU 輕量'},
+  {key:'gpu_interactive', label:'GPU 互動'},
+  {key:'gpu_heavy',       label:'GPU 重型'},
+];
+function errCard(title, msg){
+  return `<div class="phead"><div><h1>${title}</h1></div></div>
+    <div class="card"><div class="note">讀取失敗：${msg}</div></div>`;
+}
+async function saveConfig(method, path, body, okMsg){
+  try{ await api(method, path, body); flash(okMsg||'已儲存'); }
+  catch(e){ flash('儲存失敗：'+e.message); }
+}
+
+// 03 時段資源 ────────────────────────────────────────────────
+function _hhmmToMin(s){ const [h,m]=s.split(':').map(Number); return h*60+m; }
+function _inWindow(nowMin, startMin, endMin){
+  // 跨午夜：end<=start 視為跨日
+  return endMin>startMin ? (nowMin>=startMin && nowMin<endMin)
+                         : (nowMin>=startMin || nowMin<endMin);
+}
+async function renderWindows(){
+  const host=$('#view-windows'); let data;
+  try{ ({data}=await api('GET','/api/config/windows')); }catch(e){ host.innerHTML=errCard('時段資源',e.message); return; }
+  const now=new Date(), nowMin=now.getHours()*60+now.getMinutes();
+  host.innerHTML=`
+    <div class="phead"><div><h1>時段資源</h1><p>三段時段窗綁定可使用的任務級別。編輯後即時生效（無送出按鈕）；離峰仍須允許 CPU 輕量。</p></div></div>
+    <div class="card"><div class="setlist" id="win-list">${data.map(w=>{
+      const cur=_inWindow(nowMin,_hhmmToMin(w.start_time),_hhmmToMin(w.end_time));
+      return `<div class="setrow win" data-name="${w.name}">
+        <div class="setlabel"><b>${w.name}</b>${cur?'<span class="curwin">目前時段</span>':''}</div>
+        <div class="setctl">
+          <input class="fld tinp" type="time" value="${w.start_time}" data-k="start_time" aria-label="${w.name} 起時">
+          <span class="dash">–</span>
+          <input class="fld tinp" type="time" value="${w.end_time}" data-k="end_time" aria-label="${w.name} 訖時">
+          <span class="lvls">${LEVELS.map(l=>`<label class="chk"><input type="checkbox" data-lvl="${l.key}" ${w.allowed_levels.includes(l.key)?'checked':''}>${l.label}</label>`).join('')}</span>
+        </div></div>`;
+    }).join('')}</div></div>`;
+}
+function collectWindows(){
+  return [...$('#win-list').querySelectorAll('.win')].map(row=>({
+    name: row.dataset.name,
+    start_time: row.querySelector('[data-k="start_time"]').value,
+    end_time: row.querySelector('[data-k="end_time"]').value,
+    allowed_levels: [...row.querySelectorAll('[data-lvl]')].filter(c=>c.checked).map(c=>c.dataset.lvl),
+  }));
+}
+
+// 04 關卡審批 ────────────────────────────────────────────────
+const GATE_LIST=[{key:'dna',label:'DNA 腳本'},{key:'img',label:'選圖'},{key:'music',label:'音樂'},{key:'upload',label:'上傳前'}];
+const GATE_MODES=[{key:'off',label:'關閉'},{key:'manual',label:'手動審批'},{key:'auto',label:'自動判定'}];
+async function renderGates(){
+  const host=$('#view-gates'); let data;
+  try{ ({data}=await api('GET','/api/config/gates')); }catch(e){ host.innerHTML=errCard('關卡審批',e.message); return; }
+  host.innerHTML=`
+    <div class="phead"><div><h1>關卡審批</h1><p>四道 Gate 各三模式：關閉 / 手動審批 / 自動判定。「上傳前」固定手動、不可更改。</p></div></div>
+    <div class="card"><div class="setlist" id="gate-list">${GATE_LIST.map(g=>{
+      const locked=g.key==='upload', cur=data[g.key]||(locked?'manual':'off');
+      return `<div class="setrow"><div class="setlabel"><b>${g.label}</b>${locked?'<span class="lockchip">鎖定</span>':''}</div>
+        <div class="seg3" data-gate="${g.key}">${GATE_MODES.map(m=>`<button class="seg3b ${cur===m.key?'on '+m.key:''}" data-mode="${m.key}" ${locked?'disabled':''}>${m.label}</button>`).join('')}</div></div>`;
+    }).join('')}</div></div>`;
+}
+function collectGates(){
+  const o={};
+  $('#gate-list').querySelectorAll('.seg3').forEach(seg=>{
+    const on=seg.querySelector('.seg3b.on'); o[seg.dataset.gate]=on?on.dataset.mode:'off';
+  });
+  o.upload='manual';   // 上傳前固定手動（後端亦強制）
+  return o;
+}
+
+// 06 迭代停損 ────────────────────────────────────────────────
+const LOOPS={selection:'選圖迴圈',nurturing:'育成迴圈',qc:'QC 迴圈'};
+async function renderStoploss(){
+  const host=$('#view-stoploss'); let data;
+  try{ ({data}=await api('GET','/api/config/stoploss')); }catch(e){ host.innerHTML=errCard('迭代停損',e.message); return; }
+  host.innerHTML=`
+    <div class="phead"><div><h1>迭代停損</h1><p>每個自迭代迴圈設定最多次數與最多時間，避免反覆生成無限佔用共用 GPU。任一達上限即停並標記任務。</p></div></div>
+    <div class="card"><div class="setlist" id="sl-list">${data.map(r=>`
+      <div class="setrow sl-row" data-loop="${r.loop_type}">
+        <div class="setlabel"><b>${LOOPS[r.loop_type]||r.loop_type}</b></div>
+        <div class="setctl" style="flex-direction:column;align-items:stretch;gap:10px">
+          <div class="slline"><span class="sllbl">最多次數</span><input class="sl" type="range" min="1" max="20" value="${r.max_iterations}" data-k="iter"><span class="slval"><b data-out>${r.max_iterations}</b> 次</span></div>
+          <div class="slline"><span class="sllbl">最多時間</span><input class="sl" type="range" min="1" max="90" value="${r.max_minutes}" data-k="min"><span class="slval"><b data-out>${r.max_minutes}</b> 分</span></div>
+        </div></div>`).join('')}</div></div>`;
+}
+function collectStoploss(){
+  return [...$('#sl-list').querySelectorAll('.sl-row')].map(row=>({
+    loop_type: row.dataset.loop,
+    max_iterations: +row.querySelector('[data-k="iter"]').value,
+    max_minutes: +row.querySelector('[data-k="min"]').value,
+  }));
+}
+
+// 07 排程 ──────────────────────────────────────────────────
+async function renderSchedule(){
+  const host=$('#view-schedule'); let data, logs=[];
+  try{ ({data}=await api('GET','/api/config/schedule')); }catch(e){ host.innerHTML=errCard('排程',e.message); return; }
+  try{ ({data:logs}=await api('GET','/api/logs?limit=12')); }catch(_){}
+  host.innerHTML=`
+    <div class="phead"><div><h1>排程</h1><p>自動排程開關、每日起跑時間與佇列上限。儲存後立即重載排程器。</p></div></div>
+    <div class="card"><div class="setlist" id="sch-list">
+      <div class="setrow"><div class="setlabel"><b>自動排程</b></div><div class="setctl">
+        <label class="sw"><input type="checkbox" id="sch-en" ${data.enabled?'checked':''}><span class="track"></span></label>
+        <span class="sub" id="sch-enlbl">${data.enabled?'已啟用':'已停用'}</span></div></div>
+      <div class="setrow"><div class="setlabel"><b>每日起跑</b></div><div class="setctl">
+        <input class="fld tinp" type="time" id="sch-time" value="${data.daily_time}"></div></div>
+      <div class="setrow"><div class="setlabel"><b>佇列上限</b><span class="sub">超過則該輪不疊跑</span></div><div class="setctl">
+        <input class="fld ninp" type="number" min="1" max="50" id="sch-q" value="${data.max_queue_depth}"></div></div>
+    </div></div>
+    <div class="card"><p class="card-h">動作紀錄</p>${(logs&&logs.length)?`<div class="loglist">${logs.map(l=>`<div class="logrow"><span class="logt mono">${(l.ts||'').slice(11,19)}</span><span class="loga">${l.action}</span><span class="logd">${l.detail||''}</span></div>`).join('')}</div>`:`<div class="note">尚無動作紀錄。</div>`}</div>`;
+}
+function collectSchedule(){
+  return { enabled: $('#sch-en').checked, daily_time: $('#sch-time').value, max_queue_depth: +$('#sch-q').value };
+}
+
+// 08 保留清理 ──────────────────────────────────────────────────
+const TIERS={rejected:'落選素材',selected:'選用中間檔',final:'成片'};
+const TIER_DESC={rejected:'rejected/ + candidates/（原始候選）',selected:'selected/（選用中間檔）',final:'ready/（成片）'};
+async function renderRetention(){
+  const host=$('#view-retention'); let data;
+  try{ ({data}=await api('GET','/api/config/retention')); }catch(e){ host.innerHTML=errCard('保留清理',e.message); return; }
+  host.innerHTML=`
+    <div class="phead"><div><h1>保留清理</h1><p>媒體檔分層到期自動刪除以回收空間。封面 / 文案 / DNA / 任務紀錄永久保留。</p></div></div>
+    <div class="card"><div class="setlist" id="ret-list">${data.map(r=>`
+      <div class="setrow ret-row" data-tier="${r.tier}" data-trigger="${r.trigger}">
+        <div class="setlabel"><b>${TIERS[r.tier]||r.tier}</b><span class="sub">${TIER_DESC[r.tier]||''}</span></div>
+        <div class="setctl">
+          <label class="sw"><input type="checkbox" data-k="enabled" ${r.enabled?'checked':''}><span class="track"></span></label>
+          <span class="sub">保留</span>
+          <input class="fld ninp" type="number" min="1" max="3650" value="${r.days}" data-k="days" ${r.enabled?'':'disabled'}>
+          <span class="sub">天後刪除</span>
+        </div></div>`).join('')}</div></div>
+    <div class="setnote"><b>計時起點：</b>一律自操作者按下「上傳完成」起算（未標記＝完全不清）。<code>trigger</code> 欄目前不改變時鐘，保留待未來導入「完成時間」，故此處不開放編輯。</div>`;
+}
+function collectRetention(){
+  return [...$('#ret-list').querySelectorAll('.ret-row')].map(row=>({
+    tier: row.dataset.tier,
+    trigger: row.dataset.trigger,   // 原值回送，UI 不開放編輯
+    enabled: row.querySelector('[data-k="enabled"]').checked,
+    days: +row.querySelector('[data-k="days"]').value,
+  }));
+}
+
+// ── view renderers map + dispatch (render-on-open) ──────────────────────────────
+const VIEW_RENDERERS={windows:renderWindows,gates:renderGates,stoploss:renderStoploss,schedule:renderSchedule,retention:renderRetention};
+function renderActive(key){
+  if(VIEW_RENDERERS[key]) VIEW_RENDERERS[key]();
+  else if(SCAFFOLDS[key]) renderScaffold(key);
+}
+
+// ── settings: delegated handlers (attached once; survive re-render) ──────────────
+$('#view-windows').addEventListener('change', ()=> saveConfig('PUT','/api/config/windows', collectWindows(), '已更新時段'));
+$('#view-gates').addEventListener('click', e=>{
+  const b=e.target.closest('.seg3b'); if(!b||b.disabled) return;
+  const seg=b.closest('.seg3');
+  seg.querySelectorAll('.seg3b').forEach(x=>x.className='seg3b');
+  b.className='seg3b on '+b.dataset.mode;
+  saveConfig('PUT','/api/config/gates', collectGates(), '已更新關卡');
+});
+$('#view-stoploss').addEventListener('input', e=>{
+  const r=e.target.closest('.sl'); if(!r) return;
+  r.closest('.slline').querySelector('[data-out]').textContent=r.value;
+});
+$('#view-stoploss').addEventListener('change', e=>{
+  if(e.target.closest('.sl')) saveConfig('PUT','/api/config/stoploss', collectStoploss(), '已更新停損');
+});
+$('#view-schedule').addEventListener('change', ()=>{
+  const en=$('#sch-en'); if(en) $('#sch-enlbl').textContent=en.checked?'已啟用':'已停用';
+  saveConfig('PUT','/api/config/schedule', collectSchedule(), '已更新排程');
+});
+$('#view-retention').addEventListener('change', e=>{
+  const row=e.target.closest('.ret-row'); if(!row) return;
+  if(e.target.dataset.k==='enabled'){ row.querySelector('[data-k="days"]').disabled=!e.target.checked; }
+  saveConfig('PUT','/api/config/retention', collectRetention(), '已更新保留策略');
+});
 
 // ── nav / view switching ──────────────────────────────────────────────────────
-const TITLES = {queue:'調度佇列',progress:'製作進度',hardware:'硬體監控',windows:'時段資源',gates:'關卡審批',roles:'角色／模型',stoploss:'迭代停損',schedule:'排程'};
+const TITLES = {queue:'調度佇列',progress:'製作進度',hardware:'硬體監控',windows:'時段資源',gates:'關卡審批',roles:'角色／模型',stoploss:'迭代停損',schedule:'排程',retention:'保留清理'};
 function switchView(key){
   document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
   $('#view-'+key).classList.add('active');
+  renderActive(key);   // render-on-open：每次切入取最新設定
   document.querySelectorAll('.nav-i').forEach(n=>n.removeAttribute('aria-current'));
   const navKey = key==='progress' ? 'queue' : key;
   const nav = document.querySelector(`.nav-i[data-view="${navKey}"]`);
