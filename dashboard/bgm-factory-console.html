@@ -57,6 +57,7 @@ body{
 
 /* ---------- layout ---------- */
 .app{display:grid;grid-template-columns:244px 1fr;min-height:100vh}
+.scrim{display:none}  /* 桌機不佔 grid 格子；僅手機版選單遮罩時顯示 */
 
 /* sidebar */
 .side{background:var(--n0);border-right:1px solid var(--n200);display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
@@ -350,7 +351,7 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
   .app{grid-template-columns:1fr}
   .side{position:fixed;left:0;top:0;width:248px;z-index:30;transform:translateX(-100%);transition:transform .22s ease;box-shadow:0 10px 40px rgba(15,27,42,.18)}
   .app.nav-open .side{transform:none}
-  .scrim{position:fixed;inset:0;background:rgba(15,27,42,.35);z-index:20;opacity:0;pointer-events:none;transition:opacity .2s}
+  .scrim{display:block;position:fixed;inset:0;background:rgba(15,27,42,.35);z-index:20;opacity:0;pointer-events:none;transition:opacity .2s}
   .app.nav-open .scrim{opacity:1;pointer-events:auto}
   .menu-btn{display:inline-flex}
   .topbar{padding:11px 16px}
