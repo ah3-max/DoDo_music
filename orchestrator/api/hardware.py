@@ -98,6 +98,53 @@ async def _sample_hardware() -> Dict[str, Any]:
     return result
 
 
+async def _sample_node(client, node) -> Dict[str, Any]:
+    """取單一 ComfyUI 節點 /system_stats（D-B：節點 GPU/VRAM）。
+
+    繞過容器無 GPU passthrough：改打節點 HTTP API。ComfyUI /system_stats 的 devices
+    回 VRAM total/free（bytes），但不回 util%/temp → 誠實標 None（前端顯示 N/A）。
+    latency_ms 取 Part 2 測試寫回的 last_latency_ms（呼應「測試秒數出現在硬體監控」）。
+    """
+    entry: Dict[str, Any] = {
+        "name": node.name, "endpoint": node.endpoint, "kind": node.kind,
+        "latency_ms": node.last_latency_ms, "online": False, "gpus": [],
+    }
+    try:
+        stats = await client.system_stats(node.endpoint, timeout=3.0)
+    except Exception:
+        return entry   # 離線/逾時：online=False，不拋（不卡 UI）
+    entry["online"] = True
+    for i, dev in enumerate(stats.get("devices", []) or []):
+        total = dev.get("vram_total") or 0
+        free = dev.get("vram_free") or 0
+        used = (total - free) if total else 0
+        entry["gpus"].append({
+            "index": dev.get("index", i),
+            "name": dev.get("name", ""),
+            "type": dev.get("type", ""),
+            "util_pct": None,                                   # ComfyUI 不回 → N/A
+            "vram_used_mb": round(used / 1048576, 1) if total else 0.0,
+            "vram_total_mb": round(total / 1048576, 1) if total else 0.0,
+            "temp_c": None,                                     # ComfyUI 不回 → N/A
+        })
+    return entry
+
+
+async def _sample_nodes(db: AsyncSession) -> List[Dict[str, Any]]:
+    """逐節點（active）取 /system_stats，並行採集（D-026 低頻；逐節點 3s 逾時錯開）。"""
+    from orchestrator.clients.comfy import get_comfy_client
+    from orchestrator.models.db import ComfyNode
+
+    nodes = (await db.execute(
+        select(ComfyNode).where(ComfyNode.is_active.is_(True))
+        .order_by(ComfyNode.created_at)
+    )).scalars().all()
+    if not nodes:
+        return []
+    client = get_comfy_client()
+    return list(await asyncio.gather(*[_sample_node(client, n) for n in nodes]))
+
+
 async def sample_and_store(db: AsyncSession) -> None:
     """排程器呼叫：取一次樣寫入 hardware_sample，並裁剪保留窗外的舊樣本。"""
     from orchestrator.models.db import HardwareSample
@@ -179,7 +226,9 @@ async def get_hardware(
 
     if granularity == "realtime":
         if now - _hw_cache_ts > _hw_cache_ttl or not _hw_cache:
-            _hw_cache = await _sample_hardware()
+            sample = await _sample_hardware()          # 編排器宿主（psutil/nvidia-smi）
+            sample["nodes"] = await _sample_nodes(db)  # 各 ComfyUI 節點（D-B）
+            _hw_cache = sample
             _hw_cache_ts = now
         return {"data": _hw_cache}
 

@@ -238,6 +238,57 @@ async def test_sample_and_store_writes_row_and_issues_retention_delete(monkeypat
 
 
 # ──────────────────────────────────────────────────────────────────────────
+# _sample_node：節點 /system_stats 解析（Part 3 / D-B / FR-070）
+# ──────────────────────────────────────────────────────────────────────────
+
+class _FakeComfy:
+    """假 comfy client：system_stats 回固定 stats 或拋例外（模擬離線）。"""
+
+    def __init__(self, stats=None, raise_exc=None):
+        self._stats = stats
+        self._raise = raise_exc
+
+    async def system_stats(self, endpoint, timeout=5.0):
+        if self._raise is not None:
+            raise self._raise
+        return self._stats
+
+
+def _node(name="工作站A", endpoint="http://n:8188", latency=120.0):
+    return types.SimpleNamespace(
+        name=name, endpoint=endpoint, kind="comfyui", last_latency_ms=latency,
+    )
+
+
+@pytest.mark.asyncio
+async def test_sample_node_parses_vram_util_temp_na():
+    """devices VRAM(bytes)→MB；ComfyUI 不回 util/temp → 誠實 None；帶 latency。"""
+    stats = {"devices": [
+        {"index": 0, "name": "RTX 4090", "type": "cuda",
+         "vram_total": 24576 * 1048576, "vram_free": 12288 * 1048576},
+    ]}
+    entry = await H._sample_node(_FakeComfy(stats=stats), _node())
+    assert entry["online"] is True
+    assert entry["latency_ms"] == 120.0
+    g = entry["gpus"][0]
+    assert g["index"] == 0 and g["name"] == "RTX 4090"
+    assert g["util_pct"] is None and g["temp_c"] is None   # 不假裝有值
+    assert g["vram_total_mb"] == 24576.0
+    assert g["vram_used_mb"] == 12288.0                    # total - free
+
+
+@pytest.mark.asyncio
+async def test_sample_node_offline_not_online_no_gpus():
+    """節點離線/逾時 → online=False、gpus=[]，不拋（不卡 UI）；latency 仍透出。"""
+    entry = await H._sample_node(
+        _FakeComfy(raise_exc=RuntimeError("conn refused")), _node(latency=None)
+    )
+    assert entry["online"] is False and entry["gpus"] == []
+    assert entry["latency_ms"] is None
+    assert entry["name"] == "工作站A" and entry["endpoint"] == "http://n:8188"
+
+
+# ──────────────────────────────────────────────────────────────────────────
 # 需真 PG：保留窗裁剪實際刪除（無 TEST_DATABASE_URL 則 skip，比照 test_bench）
 # ──────────────────────────────────────────────────────────────────────────
 

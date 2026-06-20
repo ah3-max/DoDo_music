@@ -1165,11 +1165,33 @@ function _hwCard(label, pct, sub){
 async function _hwRealtime(){
   let d; try{ ({data:d}=await api('GET','/api/hardware?granularity=realtime')); }catch(e){ return; }
   const host=$('#hw-cards'); if(!host) return;   // 已離開硬體頁
+  // 編排器宿主 CPU/RAM（裝 psutil 後有真值）+ 宿主 GPU（容器多半無）
   const cards=[_hwCard('CPU', d.cpu_pct), _hwCard('RAM', d.ram_pct)];
-  (d.gpus||[]).forEach(g=>cards.push(_hwCard(`GPU${g.index} ${g.name||''}`.trim(), g.util_pct,
+  (d.gpus||[]).forEach(g=>cards.push(_hwCard(`宿主 GPU${g.index} ${g.name||''}`.trim(), g.util_pct,
     `VRAM ${(g.vram_used_mb/1024).toFixed(1)}/${(g.vram_total_mb/1024).toFixed(0)}GB · ${g.temp_c}°C`)));
-  if(!(d.gpus||[]).length) cards.push(`<div class="hwcard"><div class="hwk">GPU</div><div class="hwsub" style="margin-top:8px">此機目前無 GPU 讀數（nvidia-smi 無輸出）</div></div>`);
+  // 各 ComfyUI 節點 GPU/VRAM（D-B；util/temp 由 ComfyUI 能力決定，無則誠實標 N/A）
+  (d.nodes||[]).forEach(nd=>{
+    if(!nd.online){ cards.push(`<div class="hwcard"><div class="hwk">${esc(nd.name)}</div><div class="hwsub" style="margin-top:8px;color:var(--err-fg)">離線 · 無法取得 /system_stats</div></div>`); return; }
+    if(!(nd.gpus||[]).length){ cards.push(`<div class="hwcard"><div class="hwk">${esc(nd.name)}</div><div class="hwsub" style="margin-top:8px">線上 · 無 GPU 讀數</div></div>`); return; }
+    nd.gpus.forEach(g=>{
+      const vramPct = g.vram_total_mb ? 100*g.vram_used_mb/g.vram_total_mb : 0;
+      const hasUtil = g.util_pct!=null;
+      const sub = `VRAM ${(g.vram_used_mb/1024).toFixed(1)}/${(g.vram_total_mb/1024).toFixed(0)}GB`
+        + (hasUtil ? (g.temp_c!=null?` · ${g.temp_c}°C`:'') : ' · util N/A');
+      cards.push(_hwCard(`${esc(nd.name)} GPU${g.index}`, hasUtil?g.util_pct:vramPct, sub));
+    });
+  });
+  if(!(d.gpus||[]).length && !(d.nodes||[]).length) cards.push(`<div class="hwcard"><div class="hwk">GPU</div><div class="hwsub" style="margin-top:8px">尚未登記生成節點；於「角色／模型 → 生成節點」新增後即可監控節點 GPU。</div></div>`);
   host.innerHTML=cards.join('');
+  // 各節點反應秒數（資料來自 Part 2 節點測試寫回的 last_latency_ms）
+  const latHost=$('#hw-latency'); if(latHost){
+    const nodes=d.nodes||[];
+    latHost.innerHTML = nodes.length
+      ? nodes.map(nd=>`<div class="hwcard"><div class="hwk">${esc(nd.name)}</div>
+          <div class="hwv" style="color:${nd.latency_ms!=null?'var(--ok-fg)':'var(--n400)'}">${nd.latency_ms!=null?(nd.latency_ms/1000).toFixed(2):'—'}<span>s</span></div>
+          <div class="hwsub">${nd.online?'線上':'離線'} · ${esc(nd.endpoint)}</div></div>`).join('')
+      : `<div class="note">尚無生成節點（於「角色／模型」新增；測試後顯示反應秒數）。</div>`;
+  }
 }
 function _hwChart(series){
   if(!series.length) return `<div class="note">尚無歷史取樣資料（後端約每分鐘取樣一次，稍候即有趨勢）。</div>`;
@@ -1208,8 +1230,9 @@ async function _hwTrend(){
   host.innerHTML=_hwChart(d.series||[]);
 }
 async function renderHardware(){
-  $('#view-hardware').innerHTML=`<div class="phead"><div><h1>硬體監控</h1><p>GPU / CPU / VRAM / 溫度即時讀數與趨勢。後端低頻取樣彙整、前端低頻取結果，不增工作站負擔（D-026/D-027）。</p></div></div>
+  $('#view-hardware').innerHTML=`<div class="phead"><div><h1>硬體監控</h1></div></div>
     <div class="card"><p class="card-h">即時讀數</p><div class="hwcards" id="hw-cards"><div class="note">讀取中⋯</div></div></div>
+    <div class="card"><p class="card-h">各節點反應秒數</p><div class="hwcards" id="hw-latency"><div class="note">讀取中⋯</div></div></div>
     <div class="card"><div class="hwhd"><p class="card-h" style="margin:0">使用率趨勢</p><div class="seg3" id="hw-gran">${HW_GRANS.map(([k,l])=>`<button class="seg3b ${k===_hwGran?'on auto':''}" data-g="${k}">${l}</button>`).join('')}</div></div><div id="hw-chart"><div class="note">讀取中⋯</div></div></div>`;
   _hwRealtime(); _hwTrend();
   if(_hwTimer) clearInterval(_hwTimer);
