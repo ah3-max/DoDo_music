@@ -10,8 +10,9 @@ import copy
 import json
 import logging
 import os
+import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 import websockets
@@ -24,6 +25,15 @@ logger = logging.getLogger(__name__)
 
 class ComfyError(Exception):
     pass
+
+
+# object_info 中「會列出已安裝模型檔」的 loader 節點類別（Part 2 節點模型下拉）。
+# 各 loader 的 input.required.<param> 的 spec[0] 為可用檔清單（combo 選項）。
+_LOADER_CLASSES = (
+    "CheckpointLoaderSimple", "CheckpointLoader", "UNETLoader", "VAELoader",
+    "CLIPLoader", "DualCLIPLoader", "LoraLoader", "ControlNetLoader",
+    "UpscaleModelLoader", "DiffusersLoader", "unCLIPCheckpointLoader",
+)
 
 
 class ComfyClient:
@@ -141,6 +151,70 @@ class ComfyClient:
         prompt_id = await self.submit(endpoint, workflow_json, prompt_overrides)
         history = await self.wait_for_completion(endpoint, prompt_id)
         return await self._download_outputs(endpoint, history, prompt_id, dest_dir)
+
+    # ------------------------------------------------------------------
+    # 節點查詢／健檢（Part 2 節點與模型管理）
+    # ------------------------------------------------------------------
+
+    async def get_object_info(self, endpoint: str, timeout: float = 10.0) -> Dict[str, Any]:
+        """GET /object_info — ComfyUI 原生節點/模型清單原始回應。"""
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(f"{endpoint}/object_info")
+        if resp.status_code != 200:
+            raise ComfyError(
+                f"GET /object_info failed: {resp.status_code} {resp.text[:200]}"
+            )
+        return resp.json()
+
+    async def list_models(self, endpoint: str) -> Dict[str, List[str]]:
+        """拉該節點 object_info → 整理成 {loader 類別: [可用模型檔...]}（供下拉選用）。"""
+        return self._parse_models(await self.get_object_info(endpoint))
+
+    async def ping(self, endpoint: str, timeout: float = 5.0) -> float:
+        """打 ComfyUI 輕量端點（/system_stats）量往返秒數；非 200 或逾時拋 ComfyError。"""
+        start = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.get(f"{endpoint}/system_stats")
+        except httpx.HTTPError as e:
+            raise ComfyError(f"ping {endpoint} failed: {e}") from e
+        if resp.status_code != 200:
+            raise ComfyError(f"ping {endpoint}: HTTP {resp.status_code}")
+        return time.perf_counter() - start
+
+    async def system_stats(self, endpoint: str, timeout: float = 5.0) -> Dict[str, Any]:
+        """GET /system_stats — 節點系統資訊（含 devices/VRAM；Part 3 節點 GPU 監控）。"""
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(f"{endpoint}/system_stats")
+        if resp.status_code != 200:
+            raise ComfyError(f"GET /system_stats failed: {resp.status_code}")
+        return resp.json()
+
+    @staticmethod
+    def _parse_models(object_info: Dict[str, Any]) -> Dict[str, List[str]]:
+        """從 object_info 解析各 loader 的可用模型檔清單。
+
+        ComfyUI object_info 以節點類別為 key；combo 輸入的 spec 形如
+        `[[<選項...>], {meta}]`，spec[0] 即可用檔清單。只取已知 loader 類別
+        （_LOADER_CLASSES），且只收參數名以 `_name` 結尾者（ckpt_name/unet_name/
+        vae_name/clip_name…）——避開 weight_dtype 等非模型 combo。純函式、不做 IO，
+        供單元測試直接餵假 object_info。
+        """
+        result: Dict[str, List[str]] = {}
+        for cls, spec in (object_info or {}).items():
+            if cls not in _LOADER_CLASSES:
+                continue
+            required = ((spec or {}).get("input", {}) or {}).get("required", {}) or {}
+            files: List[str] = []
+            for pname, pspec in required.items():
+                if not pname.endswith("_name"):
+                    continue
+                if (isinstance(pspec, list) and pspec
+                        and isinstance(pspec[0], list)):
+                    files.extend(o for o in pspec[0] if isinstance(o, str))
+            if files:
+                result[cls] = files
+        return result
 
     # ------------------------------------------------------------------
     # Internal helpers

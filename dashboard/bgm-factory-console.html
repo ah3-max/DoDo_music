@@ -973,20 +973,54 @@ function _routeBlock(rt){
     </div></div>`;
 }
 const _TASK_OPTS = ['image','video','music'].map(t=>`<option value="${t}">${t}</option>`).join('');
+const _NODE_KINDS = ['comfyui','studio'];
+// 生成節點（工作站）一張卡：name/endpoint/kind/啟用/最近反應秒數 +〔測試〕〔載入模型〕〔刪除〕
+function _nodeLat(nd){
+  if(nd.last_latency_ms!=null) return `<span style="color:var(--ok-fg)">✅ ${(nd.last_latency_ms/1000).toFixed(2)}s</span>`;
+  if(nd.last_tested_at) return `<span style="color:var(--err-fg)">✗ 無回應</span>`;
+  return `<span class="sub">未測試</span>`;
+}
+function _nodeBlock(nd){
+  return `<div class="subcard node-row" data-id="${nd.id}" data-endpoint="${nd.endpoint||''}">
+    <div class="subh"><b>${nd.name}</b><span class="idchip">${nd.kind}</span>
+      <span data-k="lat" style="font-size:12px">${_nodeLat(nd)}</span>
+      <label class="sw" style="margin-left:auto" title="啟用"><input type="checkbox" data-k="is_active" ${nd.is_active?'checked':''}><span class="track"></span></label>
+      <button class="ibtn danger" data-act="del-node" aria-label="停用節點">${icon('i-x')}</button></div>
+    <div class="fields">
+      <input class="fld" data-k="name" value="${nd.name||''}" placeholder="名稱">
+      <input class="fld" data-k="endpoint" value="${nd.endpoint||''}" placeholder="http://host:8188">
+      <input class="fld" data-k="kind" value="${nd.kind||'comfyui'}" placeholder="kind" style="max-width:130px" list="node-kinds">
+      <button class="btn btn-ghost sm" data-act="save-node">儲存</button>
+      <button class="btn btn-ghost sm" data-act="test-node">${icon('i-zap')}測試</button>
+      <button class="btn btn-ghost sm" data-act="load-models">載入模型</button>
+    </div>
+    <div class="node-models" data-k="models" style="display:none;margin-top:8px"></div>
+  </div>`;
+}
+function _renderNodeModels(panel, models){
+  const groups=Object.entries(models||{});
+  if(!groups.length){ panel.innerHTML=`<div class="note">此節點 object_info 未回報可用模型清單。</div>`; return; }
+  panel.innerHTML=`<div class="subhh" style="margin:0 0 6px">可用模型（讀自節點 /object_info）</div>`+groups.map(([loader,files])=>`
+    <div class="setctl" style="gap:8px;margin-bottom:6px"><span class="sub" style="min-width:160px">${loader}（${files.length}）</span>
+      <select class="fld sel">${files.map(f=>`<option value="${f}">${f}</option>`).join('')}</select></div>`).join('');
+}
 async function renderRoles(){
   const host=$('#view-roles');
-  let providers, roles, routes, workflows;
+  let providers, roles, routes, workflows, nodes;
   try{
-    const [p,r,rt,wf]=await Promise.all([
+    const [p,r,rt,wf,nd]=await Promise.all([
       api('GET','/api/providers'), api('GET','/api/roles'),
       api('GET','/api/routes'),    api('GET','/api/workflows'),
+      api('GET','/api/comfy-nodes'),
     ]);
-    providers=p.data; roles=r.data; routes=rt.data; workflows=wf.data;
+    providers=p.data; roles=r.data; routes=rt.data; workflows=wf.data; nodes=nd.data;
   }catch(e){ host.innerHTML=errCard('角色 / 模型',e.message); return; }
   _provById=Object.fromEntries(providers.map(p=>[p.id,p]));
   const provOpts=sel=>providers.map(p=>`<option value="${p.id}" ${p.id===sel?'selected':''}>${p.name}</option>`).join('');
   const modelOpts=(pid,sel)=>{const ms=(_provById[pid]?.models)||[];return ms.map(m=>`<option value="${m}" ${m===sel?'selected':''}>${m}</option>`).join('')||'<option value="">（無模型）</option>';};
   const wfOpts=workflows.map(w=>`<option value="${w.id}">${w.name}（${w.task_type}）</option>`).join('');
+  const activeNodes=(nodes||[]).filter(n=>n.is_active);
+  const nodeEpOpts=activeNodes.map(n=>`<option value="${n.endpoint}">${n.name} · ${n.endpoint}</option>`).join('');
 
   host.innerHTML=`<div class="phead"><div><h1>角色 / 模型</h1><p>角色 → 供應商 → 模型三層登錄；換模型 / 分機只改此表，主流程零改動（D-005）。</p></div></div>
     <div class="card"><p class="card-h">角色 → 供應商 → 模型</p><div class="setlist" id="role-list">${roles.map(r=>`
@@ -1007,6 +1041,17 @@ async function renderRoles(){
         <button class="btn btn-ghost sm" id="prov-add-btn">${icon('i-zap')}新增</button>
       </div></div></div>
 
+    <datalist id="node-kinds">${_NODE_KINDS.map(k=>`<option value="${k}">`).join('')}</datalist>
+    <div class="card"><p class="card-h">生成節點（工作站）</p>
+      <p class="sub" style="margin:-4px 0 10px">ComfyUI / studio 等生成工作站。填好 endpoint 後可〔測試〕反應秒數、〔載入模型〕讀該機已安裝模型；停用走軟刪不影響既有路由。</p>
+      <div id="node-list">${(nodes&&nodes.length)?nodes.map(_nodeBlock).join(''):'<div class="note">尚無節點（可新增；或由 COMFY_ENDPOINTS 啟動時自動種入）。</div>'}</div>
+      <div class="subcard add" id="node-add"><div class="subh"><b>新增節點</b></div><div class="fields">
+        <input class="fld" data-k="name" placeholder="名稱（如 工作站A）">
+        <input class="fld" data-k="endpoint" placeholder="http://192.168.1.216:8188">
+        <input class="fld" data-k="kind" value="comfyui" placeholder="kind" style="max-width:130px" list="node-kinds">
+        <button class="btn btn-ghost sm" id="node-add-btn">${icon('i-zap')}新增節點</button>
+      </div></div></div>
+
     <div class="card"><p class="card-h">ComfyUI 路由與 Workflow</p>
       <div class="subhh">Workflow</div>
       <div id="wf-list">${workflows.length?workflows.map(w=>`<div class="subcard"><div class="subh"><b>${w.name}</b><span class="idchip">${w.task_type}</span><span class="sub">${w.model_length_secs||0}s</span></div></div>`).join(''):'<div class="note">尚無 workflow（先新增才能建立路由）。</div>'}</div>
@@ -1022,7 +1067,9 @@ async function renderRoles(){
         <select class="fld sel" data-k="rt-task">${_TASK_OPTS}</select>
         <input class="fld" data-k="rt-genre" placeholder="genre（選填）">
         <select class="fld sel" data-k="rt-wf">${wfOpts}</select>
-        <input class="fld" data-k="rt-endpoint" placeholder="endpoint">
+        ${activeNodes.length
+          ? `<select class="fld sel" data-k="rt-endpoint" title="從生成節點選">${nodeEpOpts}</select>`
+          : `<input class="fld" data-k="rt-endpoint" placeholder="endpoint（先新增節點可改下拉選）">`}
         <input class="fld ninp" type="number" data-k="rt-priority" value="0" title="priority">
         <button class="btn btn-ghost sm" id="route-add-btn">${icon('i-zap')}新增路由</button>
       </div></div>`:''}
@@ -1144,9 +1191,11 @@ $('#view-roles').addEventListener('change', e=>{
   if(provRow && e.target.dataset.k==='is_active'){ saveConfig('PUT',`/api/providers/${provRow.dataset.id}`,{is_active:e.target.checked},'已更新供應商'); return; }
   const routeRow=e.target.closest('.route-row');
   if(routeRow && e.target.dataset.k==='is_active'){ saveConfig('PUT',`/api/routes/${routeRow.dataset.id}`,{is_active:e.target.checked},'已更新路由'); return; }
+  const nodeRow=e.target.closest('.node-row');
+  if(nodeRow && e.target.dataset.k==='is_active'){ saveConfig('PUT',`/api/comfy-nodes/${nodeRow.dataset.id}`,{is_active:e.target.checked},'已更新節點'); return; }
 });
 $('#view-roles').addEventListener('click', async e=>{
-  const btn=e.target.closest('[data-act],#prov-add-btn,#wf-add-btn,#route-add-btn'); if(!btn) return;
+  const btn=e.target.closest('[data-act],#prov-add-btn,#wf-add-btn,#route-add-btn,#node-add-btn'); if(!btn) return;
   const act=btn.dataset.act, gv=(sc,k)=>sc.querySelector(`[data-k="${k}"]`).value;
   try{
     if(act==='save-prov'){
@@ -1172,6 +1221,34 @@ $('#view-roles').addEventListener('click', async e=>{
       const b=btn.closest('.subcard'); if(!gv(b,'rt-endpoint')){ flash('endpoint 必填'); return; }
       await api('POST','/api/routes',{task_type:gv(b,'rt-task'),genre:gv(b,'rt-genre')||null,workflow_id:gv(b,'rt-wf'),endpoint:gv(b,'rt-endpoint'),priority:+(gv(b,'rt-priority')||0)});
       flash('已新增路由'); renderRoles();
+    } else if(act==='save-node'){
+      const row=btn.closest('.node-row');
+      await api('PUT',`/api/comfy-nodes/${row.dataset.id}`,{name:gv(row,'name'),endpoint:gv(row,'endpoint'),kind:gv(row,'kind')||'comfyui'});
+      flash('已儲存節點'); renderRoles();
+    } else if(act==='del-node'){
+      await api('DELETE',`/api/comfy-nodes/${btn.closest('.node-row').dataset.id}`); flash('已停用節點（可重新啟用）'); renderRoles();
+    } else if(btn.id==='node-add-btn'){
+      const b=$('#node-add'); if(!gv(b,'name')||!gv(b,'endpoint')){ flash('名稱與 endpoint 必填'); return; }
+      await api('POST','/api/comfy-nodes',{name:gv(b,'name'),endpoint:gv(b,'endpoint'),kind:gv(b,'kind')||'comfyui'});
+      flash('已新增節點'); renderRoles();
+    } else if(act==='test-node'){
+      const row=btn.closest('.node-row'), latEl=row.querySelector('[data-k="lat"]');
+      latEl.textContent='測試中⋯'; btn.disabled=true;
+      try{
+        const {data}=await api('POST',`/api/comfy-nodes/${row.dataset.id}/test`,{});
+        latEl.innerHTML = data.ok ? `<span style="color:var(--ok-fg)">✅ ${(data.latency_ms/1000).toFixed(2)}s</span>` : `<span style="color:var(--err-fg)">✗ 無回應</span>`;
+        flash(data.ok?`節點反應 ${(data.latency_ms/1000).toFixed(2)}s`:'節點測試失敗（離線或逾時）');
+      }catch(err){ latEl.innerHTML=`<span style="color:var(--err-fg)">✗ 失敗</span>`; flash('測試失敗：'+err.message); }
+      finally{ btn.disabled=false; }
+    } else if(act==='load-models'){
+      const row=btn.closest('.node-row'), panel=row.querySelector('[data-k="models"]');
+      if(panel.style.display!=='none'){ panel.style.display='none'; return; }   // 再點收合
+      panel.style.display=''; panel.innerHTML=`<div class="note">讀取模型中⋯</div>`; btn.disabled=true;
+      try{
+        const {data}=await api('GET',`/api/comfy-nodes/${row.dataset.id}/models`);
+        _renderNodeModels(panel, data);
+      }catch(err){ panel.innerHTML=`<div class="note">讀取失敗：${err.message}</div>`; }
+      finally{ btn.disabled=false; }
     }
   }catch(err){ flash('操作失敗：'+err.message); }
 });

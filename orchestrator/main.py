@@ -14,7 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from orchestrator.api import config, hardware, jobs, notifications, providers, storage
+from orchestrator.api import (
+    config, hardware, jobs, nodes, notifications, providers, storage,
+)
 from orchestrator.config import settings
 from orchestrator.resources import get_governor
 from orchestrator.scheduler import get_scheduler_service
@@ -28,6 +30,31 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 DASHBOARD_DIR = os.path.join(os.path.dirname(__file__), "..", "dashboard")
+
+
+async def _seed_comfy_nodes(db) -> None:
+    """首次啟動以 COMFY_ENDPOINTS 種入 comfy_node（已存在 endpoint 則略過）。"""
+    import uuid as _uuid
+
+    from sqlalchemy import select
+
+    from orchestrator.models.db import ComfyNode
+
+    for ep in settings.comfy_endpoint_list:
+        ep = ep.rstrip("/")
+        exists = (await db.execute(
+            select(ComfyNode.id).where(ComfyNode.endpoint == ep)
+        )).scalar_one_or_none()
+        if exists:
+            continue
+        db.add(ComfyNode(
+            id=str(_uuid.uuid4()),
+            name=ep.split("://")[-1],   # 預設名取 host:port，可在 Dashboard 改
+            endpoint=ep,
+            kind="comfyui",
+        ))
+        logger.info("Seeded comfy_node from COMFY_ENDPOINTS: %s", ep)
+    await db.commit()
 
 
 @asynccontextmanager
@@ -46,6 +73,14 @@ async def lifespan(app: FastAPI):
             )
     except Exception as e:
         logger.warning("Storage init warning: %s", e)
+
+    # 首次啟動：以 COMFY_ENDPOINTS env 為來源 seed comfy_node（D-A，向後相容）
+    try:
+        from orchestrator.models.session import AsyncSessionLocal
+        async with AsyncSessionLocal() as db:
+            await _seed_comfy_nodes(db)
+    except Exception as e:
+        logger.warning("ComfyNode seed warning: %s", e)
 
     # 初始化資源治理器
     get_governor()
@@ -92,6 +127,7 @@ app.include_router(jobs.router)
 app.include_router(config.router)
 app.include_router(hardware.router)
 app.include_router(providers.router)
+app.include_router(nodes.router)
 app.include_router(storage.router)
 app.include_router(notifications.router)
 

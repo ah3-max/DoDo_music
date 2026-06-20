@@ -242,6 +242,33 @@ class RoutingRule(Base):
 
 
 # ---------------------------------------------------------------------------
+# comfy_node  (生成工作站／節點；Part 2 節點管理 + Part 3 硬體監控共用，D-A)
+# ---------------------------------------------------------------------------
+# 節點是一等公民：ComfyUI / studio 等生成工作站。routing_rule.endpoint 仍為純文字
+# （向後相容既有 seed），但前端新增/編輯路由時 endpoint 改從本表下拉選；硬體監控
+# 與測試反應秒數都掛在節點上。soft 停用走 is_active（NG-008），不硬刪。
+
+class ComfyNode(Base):
+    __tablename__ = "comfy_node"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
+    name = Column(String(80), nullable=False)            # 人類可讀，如 "工作站A / 192.168.1.216"
+    endpoint = Column(Text, nullable=False, unique=True)  # http://192.168.1.216:8188
+    kind = Column(String(20), nullable=False, default="comfyui")  # 'comfyui' | 'studio' | ...
+    is_active = Column(Boolean, nullable=False, default=True)
+    last_tested_at = Column(DateTime(timezone=True), nullable=True)
+    last_latency_ms = Column(Float, nullable=True)        # 最近測試往返毫秒（給硬體監控/排序）
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False,
+                        server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("ix_comfy_node_is_active", "is_active"),
+    )
+
+
+# ---------------------------------------------------------------------------
 # time_window
 # ---------------------------------------------------------------------------
 
