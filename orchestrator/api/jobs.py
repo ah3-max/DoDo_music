@@ -11,10 +11,12 @@ POST /api/jobs/:id/gate/:gate/reject
 POST /api/jobs/:id/uploaded      — 標記上傳完成（API-008）
 """
 import logging
+import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -194,6 +196,74 @@ async def get_assets(job_id: str, db: AsyncSession = Depends(get_db)):
             for a in assets
         ]
     }
+
+
+# ── 媒體預覽（Part 1：串流 serve storage 原檔；FileResponse 原生 Range/206）────────
+# D-C：用 API + 權限驗證（非 StaticFiles 直掛 storage），可控、與 retention 一致。
+
+_MEDIA_TYPES = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif",
+    ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg", ".aac": "audio/aac", ".wav": "audio/wav",
+    ".flac": "audio/flac", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
+    ".json": "application/json", ".txt": "text/plain; charset=utf-8",
+}
+# ready/ 下允許 serve 的檔名白名單（packaging 產物；防 {name} 路徑遍歷）
+_READY_WHITELIST = {"final.mp4", "cover.jpg", "cover.png", "copy.json"}
+
+
+def _media_type(path: str) -> str:
+    return _MEDIA_TYPES.get(os.path.splitext(path)[1].lower(), "application/octet-stream")
+
+
+def _resolve_under(base_dir: str, target: str) -> Tuple[bool, str]:
+    """回 (是否在 base_dir 之下, realpath)。防 `..` 路徑遍歷（D-C 安全要求）。"""
+    base_r = os.path.realpath(base_dir)
+    target_r = os.path.realpath(target)
+    ok = target_r == base_r or target_r.startswith(base_r + os.sep)
+    return ok, target_r
+
+
+@router.get("/{job_id}/assets/{asset_id}/media")
+async def get_asset_media(
+    job_id: str, asset_id: str, db: AsyncSession = Depends(get_db)
+):
+    """串流該 asset 的媒體檔。驗歸屬（asset 屬於 job）+ 防遍歷 + retention 已清回 404。"""
+    job = await _get_job_or_404(job_id, db)
+    asset = (await db.execute(
+        select(Asset).where(Asset.id == asset_id, Asset.job_id == job_id)
+    )).scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail={
+            "error": "not_found", "message": "素材不存在或不屬於此任務"})
+    # 防遍歷：真實路徑須落在該 job 的 project_dir 之下（涵蓋多儲存庫，D-035）
+    ok, real = _resolve_under(job.project_dir, asset.path)
+    if not ok:
+        raise HTTPException(status_code=404, detail={"error": "not_found"})
+    if not os.path.isfile(real):
+        raise HTTPException(status_code=404, detail={
+            "error": "media_gone", "message": "媒體已過保留期清理"})
+    return FileResponse(real, media_type=_media_type(real))
+
+
+@router.get("/{job_id}/ready/{name}")
+async def get_ready_media(
+    job_id: str, name: str, db: AsyncSession = Depends(get_db)
+):
+    """串流 ready/ 下的成品（final.mp4 / cover.jpg / copy.json）。name 走白名單。"""
+    job = await _get_job_or_404(job_id, db)
+    if name not in _READY_WHITELIST:
+        raise HTTPException(status_code=404, detail={
+            "error": "not_found", "message": "檔名不允許"})
+    ready_dir = os.path.join(job.project_dir, "ready")
+    ok, real = _resolve_under(ready_dir, os.path.join(ready_dir, name))
+    if not ok:
+        raise HTTPException(status_code=404, detail={"error": "not_found"})
+    if not os.path.isfile(real):
+        raise HTTPException(status_code=404, detail={
+            "error": "media_gone", "message": "媒體不存在或已過保留期"})
+    return FileResponse(real, media_type=_media_type(real))
 
 
 @router.post("/{job_id}/gate/{gate}/approve")

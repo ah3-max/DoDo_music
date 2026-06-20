@@ -242,6 +242,20 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
   color:#fff;font-size:12px;font-weight:600;opacity:0;transition:opacity .15s}
 .thumb:not(.rej):hover .regen{opacity:1}
 .thumb .regen .ic{width:15px;height:15px}
+.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:var(--n100)}
+.thumb .cap{position:relative;z-index:1;background:rgba(255,255,255,.82);padding:1px 6px;border-radius:6px}
+/* Part 1 媒體預覽：影片/音樂播放器 + 成片文案（RWD，D-027 輕量） */
+.ps-media-grid{display:grid;gap:18px}
+.ps-player .plabel{font-size:12px;color:var(--n500);font-weight:600;margin-bottom:6px;display:flex;align-items:center;gap:8px}
+.ps-player video{width:100%;max-height:60vh;border-radius:var(--r-md);background:#000;display:block}
+.ps-player audio{width:100%}
+.ps-audio-list{display:flex;flex-direction:column;gap:10px}
+.ps-audio-item .alabel{font-size:11.5px;color:var(--n500);margin-bottom:3px}
+.ps-copy .ct{font-size:15px;font-weight:700;margin-bottom:4px}
+.ps-copy .cd{font-size:13px;color:var(--n600);white-space:pre-wrap;line-height:1.55}
+.ps-copy .ctags{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
+.ps-copy .ctags span{font-size:11px;background:var(--n100);border-radius:20px;padding:2px 9px;color:var(--n600)}
+.ps-cover{max-width:260px;width:100%;border-radius:var(--r-md);border:1px solid var(--n200)}
 .dna{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px 22px}
 .dna .row .k{font-size:11px;color:var(--n500);margin-bottom:2px}
 .dna .row .v{font-size:13.5px;font-weight:500}
@@ -478,6 +492,11 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
           <div id="ps-cand"></div>
         </div>
 
+        <div class="card" id="ps-mediacard" style="display:none">
+          <p class="card-h" id="ps-mediah">成片 / 影片 / 音樂</p>
+          <div id="ps-media"></div>
+        </div>
+
         <div class="card">
           <p class="card-h">DNA 腳本</p>
           <div class="dna">
@@ -527,6 +546,7 @@ let pollTimer = null;
 const $ = s => document.querySelector(s);
 const fmtLen = m => m % 60 === 0 ? (m/60)+' 小時' : m+' 分';
 const icon = id => `<svg class="ic"><use href="#${id}"/></svg>`;
+const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 // ── API helper ────────────────────────────────────────────────────────────────
 async function api(method, path, body){
@@ -712,7 +732,7 @@ function buildSteps(job){
   }).join('');
 }
 
-function buildImageCands(assets){
+function buildImageCands(assets, jobId){
   const imgs = assets.filter(a=>a.type==='image');
   if(!imgs.length) return `<div class="note">尚無圖片候選。</div>`;
   return `<div class="thumbs">`+imgs.map((a,i)=>{
@@ -722,8 +742,60 @@ function buildImageCands(assets){
     if(win) tag=`<span class="tag">${icon('i-check')}冠軍</span>`;
     else if(rej) tag=`<span class="tag">${icon('i-x')}淘汰</span>`;
     const regen = rej ? '' : `<div class="regen">${icon('i-regen')}重生此張</div>`;
-    return `<div class="thumb ${win?'win':''} ${rej?'rej':''}">${tag}<span class="cap">candidate ${n}</span>${regen}</div>`;
+    // 真縮圖（串流原檔）；載入失敗（retention 已清）→ 移除 img，露出底圖佔位（D-C 容錯）
+    const img = `<img loading="lazy" src="/api/jobs/${jobId}/assets/${a.id}/media" alt="candidate ${n}" onerror="this.remove()">`;
+    return `<div class="thumb ${win?'win':''} ${rej?'rej':''}">${img}${tag}<span class="cap">candidate ${n}</span>${regen}</div>`;
   }).join('')+`</div>`;
+}
+
+// ── Part 1 媒體預覽：影片/音樂播放器 + 成片文案 ──────────────────────────────
+function _videoPlayer(src, label){
+  return `<div class="ps-player"><div class="plabel">${icon('i-film')}${label}</div>
+    <video controls preload="metadata" playsinline src="${src}"
+      onerror="this.closest('.ps-player').innerHTML='<div class=&quot;note&quot;>影片不存在或已過保留期清理。</div>'"></video></div>`;
+}
+function _audioList(jobId, music){
+  return `<div class="ps-player"><div class="plabel">${icon('i-play')}音樂候選（${music.length}）</div>
+    <div class="ps-audio-list">`+music.map((a,i)=>{
+      const n=String(i+1).padStart(2,'0');
+      return `<div class="ps-audio-item"><div class="alabel">music ${n}${a.is_winner?' · 冠軍':''}</div>
+        <audio controls preload="none" src="/api/jobs/${jobId}/assets/${a.id}/media"
+          onerror="this.closest('.ps-audio-item').innerHTML='<div class=&quot;note&quot;>音檔不存在或已清理。</div>'"></audio></div>`;
+    }).join('')+`</div></div>`;
+}
+function renderMediaSection(assets, job){
+  const card=$('#ps-mediacard'), host=$('#ps-media'); if(!host) return;
+  const jobId=job.id;
+  const videos=assets.filter(a=>a.type==='video');
+  const music=assets.filter(a=>a.type==='music');
+  const isReady=job.status==='ready'||job.status==='uploaded';
+  const parts=[];
+  if(isReady){
+    parts.push(_videoPlayer(`/api/jobs/${jobId}/ready/final.mp4`, '成片 final.mp4'));
+  } else {
+    const v=videos.find(a=>a.is_winner)||videos[0];
+    if(v) parts.push(_videoPlayer(`/api/jobs/${jobId}/assets/${v.id}/media`, '影片'+(v.is_winner?' · 冠軍':'')));
+  }
+  if(music.length) parts.push(_audioList(jobId, music));
+  if(!parts.length){ card.style.display='none'; return; }
+  card.style.display='';
+  $('#ps-mediah').textContent = isReady ? '成片 / 音樂 / 文案' : '影片 / 音樂預覽';
+  host.innerHTML=`<div class="ps-media-grid">${parts.join('')}</div>`;
+  if(isReady) _loadFinalCopy(jobId, host);
+}
+async function _loadFinalCopy(jobId, host){
+  let copy=null;
+  try{ const r=await fetch(`/api/jobs/${jobId}/ready/copy.json`); if(r.ok) copy=await r.json(); }catch(_){}
+  const cover=`<img class="ps-cover" loading="lazy" src="/api/jobs/${jobId}/ready/cover.jpg" alt="封面" onerror="this.remove()">`;
+  let copyHtml='';
+  if(copy){
+    const title=copy.title||copy.headline||'';
+    const desc=copy.description||copy.desc||copy.body||'';
+    const tags=copy.tags||copy.hashtags||[];
+    copyHtml=`<div class="ps-copy">${title?`<div class="ct">${esc(title)}</div>`:''}${desc?`<div class="cd">${esc(desc)}</div>`:''}${(Array.isArray(tags)&&tags.length)?`<div class="ctags">${tags.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`:''}</div>`;
+  }
+  const grid=host.querySelector('.ps-media-grid');
+  if(grid) grid.insertAdjacentHTML('beforeend', `<div class="ps-player"><div class="plabel">${icon('i-film')}成片封面 / 文案</div>${cover}${copyHtml}</div>`);
 }
 
 function _renderProgressHeader(job){
@@ -776,6 +848,7 @@ async function openProgress(id){
   switchView('progress');
 
   // 非同步取 assets
+  $('#ps-mediacard').style.display='none';   // 切換任務先收起舊媒體卡
   try{
     const { data: assets } = await api('GET', `/api/jobs/${id}/assets`);
     const imgs = assets.filter(a=>a.type==='image');
@@ -786,13 +859,15 @@ async function openProgress(id){
         ? `生圖選圖 · ${imgs.length} 張候選${winner ? ' — 已選定冠軍' : ''}`
         : '生圖選圖';
       $('#ps-cand').innerHTML = imgs.length
-        ? buildImageCands(assets)
+        ? buildImageCands(assets, id)
         : `<div class="note">正在生成候選圖片⋯</div>`;
     } else {
       $('#ps-candcard').style.display='';
       $('#ps-candh').textContent='生圖選圖';
       $('#ps-cand').innerHTML = `<div class="note">此任務尚未進入「生圖選圖」階段，目前在 <b>${STAGES[job.stage] || '?'}</b>。</div>`;
     }
+    // 影片/音樂/成片+文案媒體卡（Part 1）
+    renderMediaSection(assets, job);
   } catch(e){
     console.warn('fetchAssets:', e.message);
   }
