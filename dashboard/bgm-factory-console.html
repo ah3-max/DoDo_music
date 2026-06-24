@@ -1034,6 +1034,7 @@ function _provBlock(p){
       <input class="fld" type="password" data-k="api_key" placeholder="${p.has_key?'●●● 已設定（留空不改）':'金鑰（選填）'}">
       <input class="fld" data-k="models" value="${(p.models||[]).join(', ')}" placeholder="模型清單（逗號分隔）">
       <button class="btn btn-ghost sm" data-act="save-prov">儲存</button>
+      <button class="btn btn-ghost sm" data-act="load-prov-models">載入模型</button>
     </div></div>`;
 }
 function _routeBlock(rt){
@@ -1300,6 +1301,15 @@ $('#view-roles').addEventListener('click', async e=>{
       const row=btn.closest('.prov-row'), body={endpoint:gv(row,'endpoint'),models:gv(row,'models').split(',').map(s=>s.trim()).filter(Boolean)};
       const key=gv(row,'api_key'); if(key) body.api_key=key;
       await api('PUT',`/api/providers/${row.dataset.id}`,body); flash('已儲存供應商'); renderRoles();
+    } else if(act==='load-prov-models'){
+      const row=btn.closest('.prov-row'), inp=row.querySelector('[data-k="models"]');
+      btn.disabled=true; const old=btn.textContent; btn.textContent='讀取中⋯';
+      try{
+        const {data}=await api('GET',`/api/providers/${row.dataset.id}/models`);
+        if(!data.length){ flash('該供應商未回報模型'); }
+        else { inp.value=data.join(', '); flash(`載入 ${data.length} 個模型，按〔儲存〕套用`); }
+      }catch(err){ flash('載入失敗（供應商離線或非 OpenAI 相容）：'+err.message); }
+      finally{ btn.disabled=false; btn.textContent=old; }
     } else if(act==='del-prov'){
       await api('DELETE',`/api/providers/${btn.closest('.prov-row').dataset.id}`); flash('已停用供應商（可重新啟用）'); renderRoles();
     } else if(btn.id==='prov-add-btn'){

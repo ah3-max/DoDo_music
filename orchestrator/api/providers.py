@@ -4,6 +4,7 @@ API-020 ~ API-022：供應商、角色、路由表管理
 import logging
 from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -93,6 +94,34 @@ async def delete_provider(provider_id: str, db: AsyncSession = Depends(get_db)):
     row.is_active = False  # soft disable
     await db.commit()
     return {"data": "ok"}
+
+
+@router.get("/api/providers/{provider_id}/models")
+async def fetch_provider_models(
+    provider_id: str, db: AsyncSession = Depends(get_db)
+):
+    """打供應商 {endpoint}/v1/models（OpenAI 相容，如 LM Studio）列可用模型；離線回 503。
+
+    與 ComfyUI 節點〔載入模型〕對等：填好 endpoint 即可自動列模型，免手填。
+    embedding 類模型（text-embedding-*）也會回，交由前端勾選，不在後端過濾（保留彈性）。
+    """
+    result = await db.execute(select(Provider).where(Provider.id == provider_id))
+    row = result.scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail={"error": "not_found",
+                                                       "message": "供應商不存在"})
+    url = row.endpoint.rstrip("/") + "/v1/models"
+    headers = {"Authorization": f"Bearer {row.api_key}"} if row.api_key else {}
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail={"error": "provider_unreachable",
+                                                       "message": str(e)})
+    ids = [m.get("id") for m in (payload.get("data") or []) if m.get("id")]
+    return {"data": ids}
 
 
 # ── Roles (API-021) ───────────────────────────────────────────────────────────
