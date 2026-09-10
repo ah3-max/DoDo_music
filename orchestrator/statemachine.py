@@ -22,7 +22,7 @@ from orchestrator.models.db import VideoJob
 from orchestrator.models.session import AsyncSessionLocal
 from orchestrator.resources import get_governor
 from orchestrator.scheduler import TaskClass, can_run
-from orchestrator.stoploss import StoplossExceeded
+from orchestrator.stoploss import StoplossExceeded, get_stoploss_manager
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +171,9 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
     if job.status in ("render", "archived", "ready", "error", "paused", "awaiting", "uploaded"):
         return
 
+    # 停損計數持久化（階段三 / §7.1）：重啟後從 gate_state 還原計數，避免歸零繞過上限
+    get_stoploss_manager().hydrate(job)
+
     if job.stage > 6:
         job.status = "ready"
         await db.commit()
@@ -211,6 +214,7 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
                 # 停下、標需人工介入、發 stoploss_hit（不無限退回，D-014）。
                 job.status = "error"
                 job.error_reason = f"stoploss: {e.loop_type} 達上限，需人工介入"[:500]
+                get_stoploss_manager().snapshot(job)   # 持久化計數（§7.1）
                 await db.commit()
                 logger.warning("Job %s stage %d 迴圈停損 (loop=%s) → error", job_id, job.stage, e.loop_type)
                 await _notify_safe("stoploss_hit", job, loop=e.loop_type, stage=job.stage)
@@ -272,6 +276,7 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
     # 通過該關（off / auto-pass）→ 清該關停損計數，避免跨輪累積
     if gate_key:
         _reset_gate_stoploss(job_id, gate_key)
+        get_stoploss_manager().snapshot(job)   # 持久化清除後的計數（§7.1）
 
     if decision[0] == "ready":
         job.status = "ready"
@@ -312,6 +317,7 @@ async def _handle_auto_reject(job, gate_key: str, completed_stage: int, db: Asyn
     if loop_type is not None:
         mgr = get_stoploss_manager()
         mgr.tick(job.id, loop_type)
+        mgr.snapshot(job)   # 持久化計數（§7.1）：合併進 gate_state 再與 gate 狀態一起 commit
         if not await mgr.check(job.id, loop_type, db):
             job.gate_state = {**(job.gate_state or {}), gate_key: "rejected"}
             job.status = "error"

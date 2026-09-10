@@ -64,6 +64,33 @@ class StoplossManager:
         key = f"{job_id}:{loop_type}"
         self._states.pop(key, None)
 
+    # ── 持久化（階段三 / §7.1）：計數存進 video_job.gate_state["_stoploss"]，容器重啟不歸零 ──
+    def hydrate(self, job) -> None:
+        """從 job.gate_state['_stoploss'] 還原計數到記憶體（重啟後首次推進時呼叫）。"""
+        data = (getattr(job, "gate_state", None) or {}).get("_stoploss") or {}
+        for loop_type, s in data.items():
+            key = f"{job.id}:{loop_type}"
+            if key not in self._states:
+                st = LoopState(loop_type=loop_type, iterations=int(s.get("iterations", 0)))
+                if s.get("started_at"):
+                    try:
+                        st.started_at = datetime.fromisoformat(s["started_at"])
+                    except (ValueError, TypeError):
+                        st.started_at = None
+                self._states[key] = st
+
+    def snapshot(self, job) -> None:
+        """把本 job 目前計數寫回 job.gate_state['_stoploss']（重指派才被 ORM 標 dirty）。"""
+        prefix = f"{job.id}:"
+        out = {}
+        for key, st in self._states.items():
+            if key.startswith(prefix):
+                out[key[len(prefix):]] = {
+                    "iterations": st.iterations,
+                    "started_at": st.started_at.isoformat() if st.started_at else None,
+                }
+        job.gate_state = {**(getattr(job, "gate_state", None) or {}), "_stoploss": out}
+
     async def check(
         self, job_id: str, loop_type: str, db: AsyncSession
     ) -> bool:
