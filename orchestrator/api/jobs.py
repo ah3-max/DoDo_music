@@ -57,12 +57,17 @@ class GateAction(BaseModel):
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _job_row(job: VideoJob) -> Dict[str, Any]:
+    # Bug D-1/D-2：stage 完成第 6 站後會 +1 到 7（>6），顯示需夾界，避免「8/7 · undefined/?」。
+    total = len(STAGE_NAMES)                       # 7
+    clamped = max(0, min(job.stage, total - 1))
     return {
         "id": job.id,
         "title": job.title,
         "length_target_min": job.length_target_min,
         "stage": job.stage,
-        "stage_name": STAGE_NAMES[job.stage] if 0 <= job.stage < len(STAGE_NAMES) else "?",
+        "stage_display": min(job.stage + 1, total),   # 1-based，夾在 total（7/7）
+        "stage_total": total,
+        "stage_name": STAGE_NAMES[clamped],
         "status": job.status,
         "priority": job.priority,
         "gate_state": job.gate_state,

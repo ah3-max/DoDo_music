@@ -242,6 +242,8 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
   color:#fff;font-size:12px;font-weight:600;opacity:0;transition:opacity .15s}
 .thumb:not(.rej):hover .regen{opacity:1}
 .thumb .regen .ic{width:15px;height:15px}
+.thumb .regen .tbtn{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;padding:5px 9px;border-radius:8px;border:1px solid #fff;background:rgba(255,255,255,.16);color:#fff;cursor:pointer}
+.thumb .regen .tbtn:hover{background:rgba(255,255,255,.3)}
 .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:var(--n100)}
 .thumb .cap{position:relative;z-index:1;background:rgba(255,255,255,.82);padding:1px 6px;border-radius:6px}
 /* Part 1 媒體預覽：影片/音樂播放器 + 成片文案（RWD，D-027 輕量） */
@@ -428,6 +430,9 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
       <button class="nav-i" data-view="stoploss"><span class="num">06</span><svg class="ic"><use href="#i-sliders"/></svg>迭代停損</button>
       <button class="nav-i" data-view="schedule"><span class="num">07</span><svg class="ic"><use href="#i-calendar"/></svg>排程</button>
       <button class="nav-i" data-view="retention"><span class="num">08</span><svg class="ic"><use href="#i-folder"/></svg>保留清理</button>
+      <!-- === A軌 P6 start：儲存庫導覽項（設定群組末尾）=== -->
+      <button class="nav-i" data-view="storage"><span class="num">09</span><svg class="ic"><use href="#i-folder"/></svg>儲存庫</button>
+      <!-- === A軌 P6 end === -->
     </nav>
     <div class="side-foot"><span class="dot live"></span>產線運作中 · v1.0</div>
   </aside>
@@ -518,6 +523,8 @@ h1{font-size:23px;font-weight:700;letter-spacing:-.015em;margin:0 0 4px}
       <section class="view" id="view-stoploss" aria-label="迭代停損"></section>
       <section class="view" id="view-schedule" aria-label="排程"></section>
       <section class="view" id="view-retention" aria-label="保留清理"></section>
+      <!-- === A軌 P6：儲存庫 view === -->
+      <section class="view" id="view-storage" aria-label="儲存庫"></section>
 
     </main>
   </div>
@@ -594,9 +601,10 @@ function badge(job){
 }
 function mini(job){
   let html='';
+  const _rdy = job.status==='ready' || job.status==='uploaded';
   for(let i=0;i<7;i++){
     let c='seg';
-    if(job.status==='ready' || i < job.stage) c+=' done';
+    if(_rdy || i < job.stage) c+=' done';
     else if(i === job.stage){
       c+=' cur';
       if(job.status==='error') c+=' errc';
@@ -612,8 +620,11 @@ function renderQueue(){
     $('#qdepth').textContent='0'; return;
   }
   list.innerHTML = jobs.map((job, idx)=>{
-    const isReady = job.status==='ready';
-    const stageTxt = isReady ? '7/7 完成' : (job.stage+1)+'/7 '+STAGES[job.stage];
+    const isReady = job.status==='ready' || job.status==='uploaded';
+    // === A軌 P6：Bug D-1/D-2 階段顯示夾界（stage 完成第6站後 +1 到 7，避免 8/7 · undefined）===
+    const stClamp = Math.max(0, Math.min(job.stage, 6));
+    const stageTxt = isReady ? '7/7 · 待上傳' : Math.min(job.stage+1,7)+'/7 '+STAGES[stClamp];
+    // === A軌 P6 end ===
     const isAwaiting = job.status==='awaiting';
     return `<div class="qrow ${job.status==='error'?'is-err':''}" data-id="${job.id}" tabindex="0" role="button" aria-label="${job.title} 製作進度">
       <div class="prio">
@@ -701,20 +712,45 @@ $('#queue-list').addEventListener('keydown', e=>{
   }
 });
 
-// ── trigger a round ───────────────────────────────────────────────────────────
-$('#triggerBtn').addEventListener('click', async ()=>{
-  $('#triggerBtn').disabled = true;
-  try{
-    const { data } = await api('POST', '/api/jobs', {length_target_min: 60});
-    flash('已觸發新一輪，進入選材', data.id);
-    await fetchJobs();
-    switchView('queue');
-  } catch(e){
-    flash('觸發失敗：'+e.message);
-  } finally{
-    $('#triggerBtn').disabled = false;
-  }
-});
+// ── trigger a round（P5：小對話框，片長預填模型建議值）─────────────────────────
+// === A軌 P5/P6 start：立即觸發對話框 ===
+$('#triggerBtn').addEventListener('click', openTriggerDialog);
+
+async function openTriggerDialog(){
+  let sug = {suggested_min:60, min_min:10, max_min:180, basis:{rule:''}};
+  try{ ({data:sug} = await api('GET','/api/jobs/length-suggestion')); }catch(_){}
+  const old = document.getElementById('trigModal'); if(old) old.remove();
+  const wrap = document.createElement('div');
+  wrap.id='trigModal';
+  wrap.style.cssText='position:fixed;inset:0;z-index:99;display:flex;align-items:center;justify-content:center;background:rgba(15,27,42,.45);padding:16px';
+  wrap.innerHTML = `<div style="background:var(--surface,#fff);border-radius:14px;max-width:420px;width:100%;padding:22px;box-shadow:0 12px 40px rgba(0,0,0,.2)">
+    <h2 style="margin:0 0 14px;font-size:17px">立即觸發一輪</h2>
+    <label style="display:block;font-size:13px;margin-bottom:6px">主題提示（選填）</label>
+    <input id="trigTitle" class="fld" placeholder="例：深夜咖啡廳雪景" style="width:100%;margin-bottom:14px">
+    <label style="display:block;font-size:13px;margin-bottom:6px">片長（分鐘）</label>
+    <input id="trigLen" class="fld" type="number" min="${sug.min_min}" max="${sug.max_min}" value="${sug.suggested_min}" style="width:100%">
+    <div style="font-size:12px;color:var(--n500,#6b7a90);margin:6px 0 18px">建議 ${sug.suggested_min} 分（依模型能力；${sug.basis&&sug.basis.rule||''}）。可改，範圍 ${sug.min_min}–${sug.max_min}。</div>
+    <div style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn" id="trigCancel">取消</button>
+      <button class="btn btn-primary" id="trigGo">觸發</button>
+    </div></div>`;
+  document.body.appendChild(wrap);
+  const close=()=>wrap.remove();
+  wrap.addEventListener('click', e=>{ if(e.target===wrap) close(); });
+  document.getElementById('trigCancel').onclick=close;
+  document.getElementById('trigGo').onclick=async ()=>{
+    const title=document.getElementById('trigTitle').value.trim();
+    const len=parseInt(document.getElementById('trigLen').value,10);
+    const body={}; if(title) body.title_hint=title;
+    if(Number.isFinite(len)) body.length_target_min=len;
+    try{
+      const { data } = await api('POST','/api/jobs', body);
+      close(); flash('已觸發新一輪，進入選材', data.id);
+      await fetchJobs(); switchView('queue');
+    }catch(e){ flash('觸發失敗：'+e.message); }
+  };
+}
+// === A軌 P5/P6 end ===
 
 // ── progress view ─────────────────────────────────────────────────────────────
 function buildSteps(job){
@@ -741,11 +777,41 @@ function buildImageCands(assets, jobId){
     let tag='';
     if(win) tag=`<span class="tag">${icon('i-check')}冠軍</span>`;
     else if(rej) tag=`<span class="tag">${icon('i-x')}淘汰</span>`;
-    const regen = rej ? '' : `<div class="regen">${icon('i-regen')}重生此張</div>`;
+    // === A軌 P6：重生此張 / 設為冠軍（互動端點）===
+    const regen = rej ? '' : `<div class="regen">
+      <button class="tbtn" data-regen="${a.id}">${icon('i-regen')}重生</button>
+      ${win?'':`<button class="tbtn" data-select="${a.id}">${icon('i-check')}設為冠軍</button>`}
+    </div>`;
     // 真縮圖（串流原檔）；載入失敗（retention 已清）→ 移除 img，露出底圖佔位（D-C 容錯）
     const img = `<img loading="lazy" src="/api/jobs/${jobId}/assets/${a.id}/media" alt="candidate ${n}" onerror="this.remove()">`;
-    return `<div class="thumb ${win?'win':''} ${rej?'rej':''}">${img}${tag}<span class="cap">candidate ${n}</span>${regen}</div>`;
+    return `<div class="thumb ${win?'win':''} ${rej?'rej':''}" data-job="${jobId}">${img}${tag}<span class="cap">candidate ${n}</span>${regen}</div>`;
   }).join('')+`</div>`;
+}
+
+// === A軌 P6：縮圖重生/設冠軍事件（委派在 progress view）===
+document.addEventListener('click', async e=>{
+  const rb=e.target.closest('[data-regen]'), sb=e.target.closest('[data-select]');
+  if(!rb && !sb) return;
+  const thumb=e.target.closest('.thumb'); const jobId=thumb&&thumb.dataset.job; if(!jobId) return;
+  e.preventDefault(); e.stopPropagation();
+  try{
+    if(rb){
+      await api('POST', `/api/jobs/${jobId}/assets/${rb.dataset.regen}/regenerate`, {});
+      flash('已送出重生（背景生成中）');
+      // 短輪詢 3×2s 刷新縮圖
+      let n=0; const t=setInterval(async()=>{ if(++n>3){clearInterval(t);return;} if(progressJobId===jobId) await refreshProgressAssets(jobId); }, 2000);
+    } else {
+      await api('POST', `/api/jobs/${jobId}/assets/${sb.dataset.select}/select`, {});
+      flash('已設為冠軍');
+      if(progressJobId===jobId) await refreshProgressAssets(jobId);
+    }
+  }catch(err){ flash('操作失敗：'+err.message); }
+});
+async function refreshProgressAssets(jobId){
+  try{
+    const { data: assets } = await api('GET', `/api/jobs/${jobId}/assets`);
+    const host=document.getElementById('ps-cand'); if(host) host.innerHTML=buildImageCands(assets, jobId);
+  }catch(_){}
 }
 
 // ── Part 1 媒體預覽：影片/音樂播放器 + 成片文案 ──────────────────────────────
@@ -868,10 +934,44 @@ async function openProgress(id){
     }
     // 影片/音樂/成片+文案媒體卡（Part 1）
     renderMediaSection(assets, job);
+    // === A軌 P6/S-027：字卡編輯 + 重組頭尾字卡 ===
+    renderCaptionsCard(id, job);
   } catch(e){
     console.warn('fetchAssets:', e.message);
   }
 }
+
+// === A軌 P6/S-027 start：字卡卡片 ===
+async function renderCaptionsCard(id, job){
+  let host=document.getElementById('ps-capcard');
+  if(!host){
+    host=document.createElement('div'); host.className='card'; host.id='ps-capcard';
+    const anchor=document.getElementById('ps-mediacard');
+    anchor.parentNode.insertBefore(host, anchor.nextSibling);
+  }
+  let caps={intro:'',outro:''};
+  try{ const {data}=await api('GET',`/api/jobs/${id}`); }catch(_){}
+  // captions 存在 DnaScript，透過 assets 拿不到；用 job 的預設提示（缺漏走後端 D3 預設）
+  host.innerHTML=`<p class="card-h">片頭 / 片尾字卡（S-027）</p>
+    <div style="display:grid;gap:12px;max-width:520px">
+      <label style="font-size:13px">片頭字卡<input id="capIntro" class="fld" style="width:100%;margin-top:5px" placeholder="缺漏時預設＝任務標題「${job.title||id}」" value="${(job.captions&&job.captions.intro)||''}"></label>
+      <label style="font-size:13px">片尾字卡<input id="capOutro" class="fld" style="width:100%;margin-top:5px" placeholder="缺漏時預設＝Thanks for listening" value="${(job.captions&&job.captions.outro)||''}"></label>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" id="capSave">儲存字卡</button>
+        <button class="btn btn-primary" id="capRebuild">重組頭尾字卡</button>
+      </div>
+      <div class="note" style="font-size:12px">重組＝以原始循環片重新打包頭尾字卡，不重生內容。</div>
+    </div>`;
+  document.getElementById('capSave').onclick=async ()=>{
+    try{ await api('PATCH',`/api/jobs/${id}/captions`,{intro:document.getElementById('capIntro').value,outro:document.getElementById('capOutro').value}); flash('字卡已儲存'); }
+    catch(e){ flash('儲存失敗：'+e.message); }
+  };
+  document.getElementById('capRebuild').onclick=async ()=>{
+    try{ await api('POST',`/api/jobs/${id}/captions/rebuild`,{}); flash('已重組頭尾字卡'); }
+    catch(e){ flash('重組失敗：'+e.message); }
+  };
+}
+// === A軌 P6/S-027 end ===
 
 $('#backBtn').addEventListener('click', ()=>{ progressJobId=null; switchView('queue'); });
 
@@ -963,6 +1063,28 @@ async function renderStoploss(){
           <div class="slline"><span class="sllbl">最多次數</span><input class="sl" type="range" min="1" max="20" value="${r.max_iterations}" data-k="iter"><span class="slval"><b data-out>${r.max_iterations}</b> 次</span></div>
           <div class="slline"><span class="sllbl">最多時間</span><input class="sl" type="range" min="1" max="90" value="${r.max_minutes}" data-k="min"><span class="slval"><b data-out>${r.max_minutes}</b> 分</span></div>
         </div></div>`).join('')}</div></div>`;
+  // === A軌 P6：自動判定門檻（/api/config/qc）===
+  renderQcThresholds();
+}
+async function renderQcThresholds(){
+  let qc; try{ ({data:qc}=await api('GET','/api/config/qc')); }catch(_){ return; }
+  const fields=[
+    ['lufs_min','LUFS 下限',-60,0,0.5],['lufs_max','LUFS 上限',-60,0,0.5],
+    ['deviation_max','BPM 偏離上限',0,1,0.01],['loop_score_min','可循環性下限',0,1,0.01],
+    ['img_pass_score','評審達標分',0,10,0.1],['nurture_candidates','育成入圍數',1,5,1]];
+  const host=$('#view-stoploss');
+  const card=document.createElement('div'); card.className='card'; card.id='qc-card';
+  card.innerHTML=`<p class="card-h">自動判定門檻（QC）</p>
+    <div class="setlist" id="qc-list">${fields.map(([k,lbl,mn,mx,st])=>`
+      <div class="setrow"><div class="setlabel"><b>${lbl}</b><span class="sub mono">${k}</span></div>
+        <div class="setctl"><input class="fld ninp qc-in" type="number" step="${st}" min="${mn}" max="${mx}" data-k="${k}" value="${qc[k]}"></div></div>`).join('')}</div>
+    <div class="note" style="font-size:12px">gate 自動判定與 QC 迴圈共用此門檻（單一來源）。</div>`;
+  host.appendChild(card);
+}
+function collectQc(){
+  const o={}; [...document.querySelectorAll('.qc-in')].forEach(i=>{
+    o[i.dataset.k]= i.dataset.k==='nurture_candidates' ? +i.value : parseFloat(i.value);
+  }); return o;
 }
 function collectStoploss(){
   return [...$('#sl-list').querySelectorAll('.sl-row')].map(row=>({
@@ -1234,14 +1356,82 @@ async function renderHardware(){
   $('#view-hardware').innerHTML=`<div class="phead"><div><h1>硬體監控</h1></div></div>
     <div class="card"><p class="card-h">即時讀數</p><div class="hwcards" id="hw-cards"><div class="note">讀取中⋯</div></div></div>
     <div class="card"><p class="card-h">各節點反應秒數</p><div class="hwcards" id="hw-latency"><div class="note">讀取中⋯</div></div></div>
-    <div class="card"><div class="hwhd"><p class="card-h" style="margin:0">使用率趨勢</p><div class="seg3" id="hw-gran">${HW_GRANS.map(([k,l])=>`<button class="seg3b ${k===_hwGran?'on auto':''}" data-g="${k}">${l}</button>`).join('')}</div></div><div id="hw-chart"><div class="note">讀取中⋯</div></div></div>`;
-  _hwRealtime(); _hwTrend();
+    <div class="card"><div class="hwhd"><p class="card-h" style="margin:0">使用率趨勢</p><div class="seg3" id="hw-gran">${HW_GRANS.map(([k,l])=>`<button class="seg3b ${k===_hwGran?'on auto':''}" data-g="${k}">${l}</button>`).join('')}</div></div><div id="hw-chart"><div class="note">讀取中⋯</div></div></div>
+    <!-- === A軌 P6：資源治理區塊（放硬體監控底部）=== -->
+    <div class="card" id="res-card"><p class="card-h">資源治理（並發上限 / 執行中）</p><div id="res-body"><div class="note">讀取中⋯</div></div></div>`;
+  _hwRealtime(); _hwTrend(); renderResources();
   if(_hwTimer) clearInterval(_hwTimer);
   _hwTimer=setInterval(_hwRealtime, 10000);   // 低頻輪詢即時卡（D-027）
 }
 
+// === A軌 P6：資源治理（GET status / PUT limits / release-all）===
+async function renderResources(){
+  const body=document.getElementById('res-body'); if(!body) return;
+  let st; try{ ({data:st}=await api('GET','/api/resources/status')); }catch(e){ body.innerHTML=`<div class="note">讀取失敗：${e.message}</div>`; return; }
+  const limits=st.limits||{}, active=st.active||st.running||{};
+  const rows=Object.keys(limits).map(cls=>`
+    <div class="setrow"><div class="setlabel"><b>${cls}</b><span class="sub">執行中 ${(active[cls]!=null?active[cls]:(st.counts&&st.counts[cls])||0)}</span></div>
+      <div class="setctl"><input class="fld ninp res-in" type="number" min="1" max="16" data-cls="${cls}" value="${limits[cls]}"></div></div>`).join('');
+  body.innerHTML=`<div class="setlist">${rows}</div>
+    <div style="margin-top:12px"><button class="btn" id="res-release">釋放全部（看門狗）</button></div>`;
+  document.getElementById('res-release').onclick=async ()=>{
+    if(!confirm('確定釋放全部執行中任務？（會取消進行中的生成）')) return;
+    try{ await api('POST','/api/resources/release-all',{}); flash('已釋放全部'); renderResources(); }catch(e){ flash('失敗：'+e.message); }
+  };
+}
+document.addEventListener('change', async e=>{
+  if(!e.target.classList.contains('res-in')) return;
+  const limits={}; document.querySelectorAll('.res-in').forEach(i=>limits[i.dataset.cls]=+i.value);
+  try{ await api('PUT','/api/resources/limits', limits); flash('已更新並發上限'); }catch(err){ flash('失敗：'+err.message); }
+});
+
 // ── view renderers map + dispatch (render-on-open) ──────────────────────────────
-const VIEW_RENDERERS={hardware:renderHardware,windows:renderWindows,gates:renderGates,stoploss:renderStoploss,schedule:renderSchedule,retention:renderRetention,roles:renderRoles};
+// === A軌 P6：儲存庫 view ===
+async function renderStorage(){
+  const host=$('#view-storage'); let data;
+  try{ ({data}=await api('GET','/api/storage/libraries')); }catch(e){ host.innerHTML=errCard('儲存庫',e.message); return; }
+  host.innerHTML=`
+    <div class="phead"><div><h1>儲存庫</h1><p>可插拔儲存庫（Steam-Library 式）：本機/NAS/任意空間接上即用。依優先序遞補、近滿提示。</p></div></div>
+    <div class="card"><table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="text-align:left;color:var(--n500)"><th style="padding:6px">標籤</th><th>路徑</th><th>優先</th><th>啟用</th><th>狀態</th><th>標記版</th><th></th></tr></thead>
+      <tbody>${(data||[]).map(l=>`<tr data-lib="${l.id}" style="border-top:1px solid var(--n200)">
+        <td style="padding:8px 6px"><b>${l.label}</b></td>
+        <td class="mono" style="font-size:12px">${l.root_path}</td>
+        <td>${l.priority}</td>
+        <td><label class="sw"><input type="checkbox" class="lib-active" ${l.is_active?'checked':''}><span class="track"></span></label></td>
+        <td>${l.status}</td><td>${l.marker_version}</td>
+        <td style="text-align:right"><button class="btn lib-verify">verify</button> <button class="btn lib-del">刪除</button></td>
+      </tr>`).join('')}</tbody></table></div>
+    <div class="card"><p class="card-h">新增儲存庫</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+        <label style="font-size:13px">標籤<input id="lib-label" class="fld" style="display:block;margin-top:4px"></label>
+        <label style="font-size:13px">根路徑<input id="lib-path" class="fld" style="display:block;margin-top:4px;min-width:260px" placeholder="/mnt/nas/bgm"></label>
+        <label style="font-size:13px">近滿%<input id="lib-nf" class="fld ninp" type="number" min="50" max="100" value="90" style="display:block;margin-top:4px"></label>
+        <button class="btn btn-primary" id="lib-add">新增並 init</button>
+      </div></div>`;
+}
+$('#view-storage').addEventListener('click', async e=>{
+  const row=e.target.closest('[data-lib]'); const id=row&&row.dataset.lib;
+  if(e.target.id==='lib-add'){
+    const body={label:$('#lib-label').value.trim(), root_path:$('#lib-path').value.trim(), near_full_pct:+$('#lib-nf').value};
+    if(!body.label||!body.root_path){ flash('請填標籤與路徑'); return; }
+    try{ await api('POST','/api/storage/libraries', body); flash('已新增儲存庫'); renderStorage(); }catch(err){ flash('新增失敗：'+err.message); }
+    return;
+  }
+  if(!id) return;
+  if(e.target.classList.contains('lib-verify')){
+    try{ const {data}=await api('POST',`/api/storage/libraries/${id}/verify`,{}); flash('verify：'+(data&&data.ok?'OK':JSON.stringify(data))); }catch(err){ flash('verify 失敗：'+err.message); }
+  } else if(e.target.classList.contains('lib-del')){
+    if(!confirm('確定刪除此儲存庫？')) return;
+    try{ await api('DELETE',`/api/storage/libraries/${id}`,{}); flash('已刪除'); renderStorage(); }catch(err){ flash('刪除失敗：'+err.message); }
+  }
+});
+$('#view-storage').addEventListener('change', async e=>{
+  const row=e.target.closest('[data-lib]'); if(!row||!e.target.classList.contains('lib-active')) return;
+  try{ await api('PUT',`/api/storage/libraries/${row.dataset.lib}`,{is_active:e.target.checked}); flash('已更新'); }catch(err){ flash('更新失敗：'+err.message); }
+});
+
+const VIEW_RENDERERS={hardware:renderHardware,windows:renderWindows,gates:renderGates,stoploss:renderStoploss,schedule:renderSchedule,retention:renderRetention,roles:renderRoles,storage:renderStorage};
 function renderActive(key){
   if(_hwTimer){ clearInterval(_hwTimer); _hwTimer=null; }   // 離開任一頁即停止硬體輪詢
   if(VIEW_RENDERERS[key]) VIEW_RENDERERS[key]();
@@ -1262,6 +1452,8 @@ $('#view-stoploss').addEventListener('input', e=>{
 });
 $('#view-stoploss').addEventListener('change', e=>{
   if(e.target.closest('.sl')) saveConfig('PUT','/api/config/stoploss', collectStoploss(), '已更新停損');
+  // === A軌 P6：QC 門檻儲存 ===
+  if(e.target.closest('.qc-in')) saveConfig('PUT','/api/config/qc', collectQc(), '已更新自動判定門檻');
 });
 $('#view-schedule').addEventListener('change', ()=>{
   const en=$('#sch-en'); if(en) $('#sch-enlbl').textContent=en.checked?'已啟用':'已停用';
