@@ -40,7 +40,9 @@ GATE_STAGE = {"dna": 1, "img": 2, "music": 4, "upload": 6}
 class JobCreate(BaseModel):
     template_id: Optional[str] = None
     title_hint: Optional[str] = None
-    length_target_min: int = 60
+    # None → 依模型能力自動建議（FR-009/P5；D-040 例外：跨 §4.4「JobCreate 只 B 軌改」，
+    # 已於接手說明 §4.4 表格註記並通知 B 軌，衝突面僅此欄）
+    length_target_min: Optional[int] = None
 
 
 class JobPatch(BaseModel):
@@ -103,6 +105,16 @@ async def list_jobs(
     return {"data": [_job_row(j) for j in jobs]}
 
 
+@router.get("/length-suggestion")
+async def get_length_suggestion(db: AsyncSession = Depends(get_db)):
+    """FR-009：依模型能力回建議片長 + 上下限 + 依據（前端『立即觸發』對話框預填用）。
+
+    注意：須在 `GET /{job_id}` 之前註冊，否則 'length-suggestion' 會被當成 job_id。
+    """
+    from orchestrator.services.length import length_suggestion
+    return {"data": await length_suggestion(db)}
+
+
 @router.get("/{job_id}")
 async def get_job(job_id: str, db: AsyncSession = Depends(get_db)):
     job = await _get_job_or_404(job_id, db)
@@ -113,6 +125,13 @@ async def get_job(job_id: str, db: AsyncSession = Depends(get_db)):
 async def create_job(body: JobCreate, db: AsyncSession = Depends(get_db)):
     job_id = await next_job_id(db)
     title = body.title_hint or f"影片 {job_id}"
+
+    # 片長：未指定 → 依模型能力建議（FR-009）
+    if body.length_target_min is not None:
+        length_min = body.length_target_min
+    else:
+        from orchestrator.services.length import length_suggestion
+        length_min = (await length_suggestion(db))["suggested_min"]
 
     # 解析儲存庫
     from orchestrator.config import settings
@@ -141,7 +160,7 @@ async def create_job(body: JobCreate, db: AsyncSession = Depends(get_db)):
     job = VideoJob(
         id=job_id,
         title=title,
-        length_target_min=body.length_target_min,
+        length_target_min=length_min,
         stage=0,
         status="queue",
         priority=max_prio + 1,

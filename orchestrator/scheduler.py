@@ -215,10 +215,12 @@ class SchedulerService:
             job_id = await next_job_id(db)
             project_dir = await mgr.make_project_dir(library, now_str, "bgm", job_id)
 
+            from orchestrator.services.length import length_suggestion
+            length_min = (await length_suggestion(db))["suggested_min"]
             job = VideoJob(
                 id=job_id,
                 title=f"自動排程 {now_str}",
-                length_target_min=60,
+                length_target_min=length_min,
                 stage=0,
                 status="queue",
                 priority=0,
