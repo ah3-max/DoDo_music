@@ -632,6 +632,65 @@ async def _arrange_music(
     return True
 
 
+# 響度標準化（FR-055）：段落級單趟避免硬切處音量落差；整段雙趟（量測→帶 measured_*）到 I=-14。
+_LOUDNORM_TARGET = "I=-14:TP=-1.5:LRA=11"
+
+
+def _parse_loudnorm_json(stderr: str) -> Optional[dict]:
+    """從 ffmpeg loudnorm print_format=json 的 stderr 尾端擷取量測 JSON。失敗回 None。"""
+    if not stderr:
+        return None
+    start = stderr.rfind("{")
+    end = stderr.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        return None
+    try:
+        data = json.loads(stderr[start:end + 1])
+        if "input_i" in data:
+            return data
+    except Exception:
+        return None
+    return None
+
+
+async def _normalize_segment(in_path: str, out_path: str) -> bool:
+    """段落級 loudnorm（單趟）：concat 前每段拉齊，避免硬切處音量落差。"""
+    rc, err = await run_ffmpeg(
+        "-i", in_path, "-af", f"loudnorm={_LOUDNORM_TARGET}",
+        "-c:a", "pcm_s16le", "-ar", "44100", out_path,
+    )
+    if rc != 0:
+        logger.warning("loudnorm 段落級失敗 (%s): %s", in_path, err)
+    return rc == 0
+
+
+async def _normalize_master(in_path: str, out_path: str) -> bool:
+    """整段 loudnorm（雙趟）：第一趟量測 → 第二趟帶 measured_* 線性正規化到 I=-14（YouTube 標準）。"""
+    # pass 1：量測
+    _, err = await run_ffmpeg(
+        "-i", in_path, "-af", f"loudnorm={_LOUDNORM_TARGET}:print_format=json",
+        "-f", "null", "-",
+    )
+    measured = _parse_loudnorm_json(err)
+    af = f"loudnorm={_LOUDNORM_TARGET}"
+    if measured:
+        af += (
+            f":measured_I={measured['input_i']}"
+            f":measured_TP={measured['input_tp']}"
+            f":measured_LRA={measured['input_lra']}"
+            f":measured_thresh={measured['input_thresh']}"
+            ":linear=true"
+        )
+    # pass 2：套用
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    rc, err2 = await run_ffmpeg(
+        "-i", in_path, "-af", af, "-c:a", "aac", "-b:a", "192k", out_path,
+    )
+    if rc != 0:
+        logger.error("loudnorm 整段失敗 (%s): %s", in_path, err2)
+    return rc == 0
+
+
 async def _mix_audio_video(
     video_path: str,
     audio_path: str,
