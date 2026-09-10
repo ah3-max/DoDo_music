@@ -434,6 +434,54 @@ async def select_asset(
     return {"data": {"id": asset_id, "is_winner": True, "status": "selected"}}
 
 
+# ── 字卡編輯 / 重組（S-027 / P6 / D3 A 案）──────────────────────────────────────
+
+class CaptionsUpdate(BaseModel):
+    intro: Optional[str] = None
+    outro: Optional[str] = None
+
+
+@router.patch("/{job_id}/captions")
+async def update_captions(
+    job_id: str, body: CaptionsUpdate, db: AsyncSession = Depends(get_db)
+):
+    """覆寫 DnaScript.captions（進度頁字卡兩欄儲存）。"""
+    from orchestrator.models.db import DnaScript
+    await _get_job_or_404(job_id, db)
+    dna = (await db.execute(
+        select(DnaScript).where(DnaScript.job_id == job_id)
+    )).scalar_one_or_none()
+    if not dna:
+        raise HTTPException(status_code=404, detail={
+            "error": "not_found", "message": "此任務尚無 DNA（字卡待生成後可編）"})
+    caps = dict(dna.captions or {})
+    if body.intro is not None:
+        caps["intro"] = body.intro
+    if body.outro is not None:
+        caps["outro"] = body.outro
+    dna.captions = caps
+    await db.commit()
+    return {"data": {"captions": caps}}
+
+
+_CAPTIONS_REBUILD_ALLOWED = ("awaiting", "ready", "error")
+
+
+@router.post("/{job_id}/captions/rebuild")
+async def rebuild_captions(job_id: str, db: AsyncSession = Depends(get_db)):
+    """以原始 clip 重組頭尾字卡→重打包（cpu_light，不重生內容；D3 說明）。"""
+    from orchestrator.services.captions import rebuild_with_captions
+    job = await _get_job_or_404(job_id, db)
+    if job.status not in _CAPTIONS_REBUILD_ALLOWED:
+        raise HTTPException(status_code=409, detail={
+            "error": "conflict", "message": f"任務狀態 {job.status} 不可重組字卡"})
+    ok = await rebuild_with_captions(job, db)
+    if not ok:
+        raise HTTPException(status_code=422, detail={
+            "error": "rebuild_failed", "message": "字卡重組失敗（缺原始 clip 或組裝錯誤）"})
+    return {"data": {"id": job_id, "status": "rebuilt"}}
+
+
 @router.post("/{job_id}/uploaded")
 async def mark_uploaded(job_id: str, db: AsyncSession = Depends(get_db)):
     """API-008：操作者標記「上傳完成」，記 uploaded_at 並寫稽核 log。"""

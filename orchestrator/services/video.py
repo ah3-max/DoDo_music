@@ -211,6 +211,14 @@ async def run_video_stage(job: VideoJob, db: AsyncSession) -> bool:
 
     clip_path = clip_paths[0]
 
+    # 存原始循環 clip（meta.role='clip'）供字卡重組（P6 rebuild_with_captions）復用，不重生
+    db.add(Asset(
+        id=str(uuid.uuid4()), job_id=job.id, type="video", variant_index=90,
+        path=clip_path, is_winner=False, status="candidate",
+        meta={"role": "clip"},
+    ))
+    await db.commit()
+
     # 首尾幀相似度檢查
     similarity = await _check_frame_similarity(clip_path)
     if similarity < SIMILARITY_THRESHOLD:
