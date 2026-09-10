@@ -340,19 +340,20 @@ async def test_handle_auto_reject_at_limit_errors_and_does_not_rollback():
 
 
 @pytest.mark.asyncio
-async def test_handle_auto_reject_dna_skips_stoploss():
-    """dna 無對應 loop_type → 跳過停損，直接退回（不 tick）。"""
+async def test_handle_auto_reject_dna_now_uses_stoploss():
+    """階段三：dna 已加停損 loop → 會 tick，達上限（check=False）→ error（不再無限退回）。"""
     from orchestrator import statemachine as sm
     job = MagicMock(id="J-0001", gate_state={}, status="render", stage=2)
     mgr = MagicMock()
     mgr.tick = MagicMock()
+    mgr.snapshot = MagicMock()
     mgr.check = AsyncMock(return_value=False)
     db = AsyncMock()
     with patch("orchestrator.stoploss.get_stoploss_manager", lambda: mgr):
         await sm._handle_auto_reject(job, "dna", 1, db)
-    assert job.status == "queue"
-    assert job.stage == 1
-    mgr.tick.assert_not_called()
+    mgr.tick.assert_called_once_with("J-0001", "dna")
+    assert job.status == "error"
+    assert job.error_reason.startswith("stoploss: dna")
 
 
 @pytest.mark.asyncio

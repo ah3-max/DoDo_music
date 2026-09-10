@@ -97,7 +97,9 @@ TIMEZONE=            # 選填，預設 Asia/Taipei；排程與時段窗的本地
 - 排程到點若上一輪未完成不可疊跑
 - **狀態語意**：「暫停/等待人工」一律不可用 `status=queue`（主迴圈只撈 queue，會被立刻撈回續跑、繞過 gate）；gate 待審批用 `awaiting`、approve/reject 設回 `queue`（D-038，見 docs 修補方案 F2）
 - **「待上傳」唯一語意＝`status==ready`**；操作者按「上傳完成」即轉終態 `uploaded`（D-041：記 `uploaded_at` 同時 `ready→uploaded`）。主迴圈不撈、advance 跳過、不計佇列深度；retention 仍靠 `uploaded_at` 計時。勿在查詢層補 `uploaded_at IS NULL` 過濾（狀態轉移已根治，補過濾＝第二份漂移源）
-- 新增 PG enum 值又要在 migration 內用它（如回填）：加值那支必包 `op.get_context().autocommit_block()`——alembic 預設整個 `upgrade head` 同一交易，僅拆兩個 migration 不夠，否則 `UnsafeNewEnumValueUsageError`（見 0003/0004 + dev-log 2026-06-19 uploaded §5）
+- 新增 PG enum 值又要在 migration 內用它（如回填）：加值那支必包 `op.get_context().autocommit_block()`——alembic 預設整個 `upgrade head` 同一交易，僅拆兩個 migration 不夠，否則 `UnsafeNewEnumValueUsageError`（見 0003/0004、0010 + dev-log 2026-06-19 uploaded §5）
+- **停損計數持久化**（階段三）：計數存 `video_job.gate_state["_stoploss"]`（JSONB，重指派才 dirty），`advance_job` 推進前 `hydrate`、狀態轉移前 `snapshot`；容器重啟不歸零。`gate_state` 內 `_stoploss` 為保留鍵，前端只迭代 `GATE_KEYS`，勿把它當 gate 顯示
+- **dna gate 已有停損**（階段三，enum 值 `dna`，migration 0010）：dna auto reject 也受次數/時間上限，不再無限退回；`GATE_LOOP={"img":"selection","music":"qc","dna":"dna"}`
 - **部署順序**：節點 seed（`_seed_comfy_nodes`，`main.py`）在啟動 lifespan 跑且需 `comfy_node` 表已存在。務必「**先 `alembic upgrade head` 再 `docker compose up -d`**」，或「`up -d` + migrate 後**再 `docker compose restart orchestrator`** 一次」；否則表未建時 seed 撲空（`UndefinedTableError` 被 lifespan 的 try/except 吞成 warning）→ 生成節點列留空（見 docs 2026-06-24 缺口清單 Bug A）
 - 排程/時段窗用 `TIMEZONE` 本地時間，非 UTC：用 `datetime.now(timezone.utc)`／`CronTrigger(timezone=...)` 時務必換算回本地（D-037，見 docs 修補方案 F1）
 - ComfyUI 輸出在它自己的 output；務必由 client 取回複製進專案夾，不可直接依賴 ComfyUI output 位置（D-030）

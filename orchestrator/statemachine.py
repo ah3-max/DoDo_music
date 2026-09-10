@@ -308,7 +308,7 @@ async def _handle_auto_reject(job, gate_key: str, completed_stage: int, db: Asyn
     auto 判定 reject：tick+check 對應停損迴圈。
       - 達上限 → status=error、標「需人工介入」，**不退回**（停下，避免無限燒共用 GPU）。
       - 未達上限 → 退回產生此關的 stage（= completed_stage）重做、status=queue。
-    dna 無對應 loop_type（StoplossConfig enum 僅 selection/nurturing/qc）→ 跳過停損直接退回（見 dev-log TODO）。
+    （階段三：dna 已加 stoploss loop『dna』，不再是無上限退回；下方 else 僅為未知 gate 的保險。）
     """
     from orchestrator.gates import GATE_LOOP
     from orchestrator.stoploss import get_stoploss_manager

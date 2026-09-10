@@ -299,7 +299,7 @@ class StoplossConfig(Base):
 
     id = Column(UUID(as_uuid=False), primary_key=True, default=_uuid)
     loop_type = Column(
-        Enum("selection", "nurturing", "qc", name="stoploss_loop_type"),
+        Enum("selection", "nurturing", "qc", "dna", name="stoploss_loop_type"),
         nullable=False, unique=True,
     )
     max_iterations = Column(Integer, nullable=False, default=5)

@@ -27,9 +27,9 @@ GATE_KEYS = ("dna", "img", "music", "upload")
 # auto 退回重做時，計入哪個停損迴圈（落差②）。
 #   img  → selection（選圖迴圈）
 #   music→ qc（gate verdict 讀 QcResult，退回＝QC 驅動的重做；nurturing 是 music.py 內部育成迴圈，不在 gate 邊界計數）
-#   dna  → 無對應 loop_type（StoplossConfig enum 僅 selection/nurturing/qc）→ 跳過停損（見 dev-log TODO）
+#   dna  → dna（階段三加 enum：dna auto reject 也有上限，不再無限退回）
 #   upload→ 永遠 manual，不進 auto
-GATE_LOOP = {"img": "selection", "music": "qc"}
+GATE_LOOP = {"img": "selection", "music": "qc", "dna": "dna"}
 
 # music auto 判定的數值門檻改由 system_kv 'qc_thresholds' 單一來源提供（P1）；
 # 舊 DEVIATION_MAX 常數已移除，避免第二份門檻漂移（見 DEFAULT_QC_THRESHOLDS）。
