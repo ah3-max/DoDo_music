@@ -44,6 +44,53 @@ logger = logging.getLogger(__name__)
 MUSIC_CANDIDATES = 3
 MAX_FUNC_SEGMENT_REPEATS = 4   # D-024：功能段重用上限
 
+_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+
+
+def _key_consistency(parent_key, member_key) -> float:
+    """兩調一致性：相同=1、五度圈相鄰（相差完全四/五度=5/7 半音）=0.5、其他=0。
+
+    key 取不到（None）→ 0（保守，家族不一致）。
+    """
+    if not parent_key or not member_key:
+        return 0.0
+    try:
+        pi = _NOTE_NAMES.index(parent_key)
+        mi = _NOTE_NAMES.index(member_key)
+    except ValueError:
+        return 0.0
+    d = abs(pi - mi) % 12
+    d = min(d, 12 - d)
+    if d == 0:
+        return 1.0
+    if d in (5, 7):     # 五度圈相鄰
+        return 0.5
+    return 0.0
+
+
+def family_consistency(parent_qc, members_qc: list) -> float:
+    """家族一致性 0~1（純函式，D6）。
+
+    = (1 - mean(members 對 parent 的 BPM deviation)) × 平均 key 一致比例。
+    members_qc 內 None 代表該成員生成/QC 失敗（key 計 0、不計 deviation）；
+    全失敗 → 0。deviation 資訊全缺 → 只剩 key 比例（deviation 視為最差 1.0）。
+    """
+    if not members_qc:
+        return 0.0
+    key_scores = []
+    devs = []
+    for m in members_qc:
+        if m is None:
+            key_scores.append(0.0)
+            continue
+        key_scores.append(_key_consistency(parent_qc.key, m.key))
+        if m.deviation_from_anchor is not None:
+            devs.append(m.deviation_from_anchor)
+    key_ratio = sum(key_scores) / len(key_scores)
+    mean_dev = (sum(devs) / len(devs)) if devs else 1.0
+    dev_term = max(0.0, 1.0 - mean_dev)
+    return max(0.0, min(1.0, dev_term * key_ratio))
+
 
 async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
     """Stage 4：S-015 + S-016 合併執行。"""
@@ -72,12 +119,8 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
     music_prompt = _music_dna_to_prompt(music_dna)
     thresholds = await get_qc_thresholds(db)
 
-    # ── 4. 生候選 + QC + 選錨點 ────────────────────────────────
-    anchor_path: Optional[str] = None
-    anchor_bpm: Optional[float] = None
-    anchor_asset: Optional[Asset] = None
-    anchor_qc: Optional[QcResult] = None
-
+    # ── 4. 生候選 + QC ─────────────────────────────────────────
+    cand_list: list[tuple[Asset, QcResult]] = []
     for i in range(MUSIC_CANDIDATES):
         overrides = _build_music_overrides(route["workflow_json"], music_prompt, music_dna)
         try:
@@ -107,19 +150,20 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
             )
             db.add(asset)
             await db.flush()
+            cand_list.append((asset, qc))
 
-            # P1：錨點先維持「第一個 passed」（P3 換家族一致性）
-            if qc.passed and anchor_path is None:
-                anchor_path = path
-                anchor_bpm = qc.bpm
-                anchor_asset = asset
-                anchor_qc = qc
-
-    if not anchor_path:
+    # ── 4b. 育成選錨點（S-021）：入圍候選各生變奏+延伸算家族一致性 ─────────────
+    stoploss = get_stoploss_manager()
+    anchor_asset, anchor_qc = await _select_anchor_by_nurture(
+        cand_list, music_dna, route, comfy, candidates_dir, thresholds, job, db, stoploss,
+    )
+    if anchor_asset is None:
         await db.commit()
         logger.error("S-015: no QC-passing candidate for job %s", job.id)
         return False
 
+    anchor_path = anchor_asset.path
+    anchor_bpm = anchor_qc.bpm
     anchor_asset.is_winner = True
     anchor_asset.status = "selected"
     # 錨點自身對「自己」偏離 0：補寫讓 music auto gate 讀到完整指標（否則 deviation=None → fail-closed）
@@ -128,7 +172,6 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
     logger.info("S-015 done: job=%s anchor=%s bpm=%.1f", job.id, anchor_path, anchor_bpm or 0)
 
     # ── 5. 功能段：進場 + 收尾（跑 QC，不合格則重生，受 qc 停損）───────────────
-    stoploss = get_stoploss_manager()
     intro_path = await _gen_functional_segment_qc(
         "intro", music_dna, route, comfy, candidates_dir,
         anchor_bpm, thresholds, job, db, stoploss,
@@ -390,6 +433,105 @@ async def _gen_functional_segment_qc(
             return path
         logger.info("S-016: %s 功能段 QC 不合格 (passed=%s dev=%s) → 重生 job=%s",
                     segment_type, qc.passed, dev, job.id)
+
+
+async def _gen_family_member(
+    kind: str,
+    music_dna: dict,
+    parent_bpm: Optional[float],
+    route: dict,
+    comfy,
+    output_dir: str,
+) -> Optional[str]:
+    """生成家族成員（variation / extension）；沿用錨點 bpm/keyscale；失敗回 None。"""
+    prefix = {
+        "variation": "variation of the main theme, same key and tempo, ",
+        "extension": "seamless continuation, same key and tempo, ",
+    }.get(kind, "")
+    variation = dict(music_dna)
+    variation["mood"] = prefix + variation.get("mood", "")
+    if parent_bpm:
+        variation["tempo_bpm"] = parent_bpm     # 家族同速：override 用錨點 bpm
+    prompt = _music_dna_to_prompt(variation)
+    overrides = _build_music_overrides(route["workflow_json"], prompt, variation)
+    try:
+        paths = await comfy.submit_and_fetch(
+            route["endpoint"], route["workflow_json"], overrides, output_dir
+        )
+        return paths[0] if paths else None
+    except Exception as e:
+        logger.warning("S-021: %s 家族成員生成失敗: %s", kind, e)
+        return None
+
+
+async def _select_anchor_by_nurture(
+    cand_list: list,
+    music_dna: dict,
+    route: dict,
+    comfy,
+    output_dir: str,
+    thresholds: dict,
+    job: VideoJob,
+    db: AsyncSession,
+    stoploss,
+):
+    """育成測試選錨點（S-021 / FR-051 / D6）。
+
+    入圍：`passed` 且 loop_score 由高到低取前 `nurture_candidates` 個。
+    每入圍候選各生 1 變奏 + 1 延伸 → QC（帶錨點 bpm）→ 算 family_consistency。
+    錨點＝一致性最高且 `loop_score ≥ loop_score_min` 者；全不達門檻 → 退而求其次用
+    第一個 passed（記 warning + meta.anchor_fallback=True，非無限重生）。
+    每育成一候選 tick("nurturing")，達上限 → StoplossExceeded("nurturing")。
+    家族成員一律存 Asset（meta.role/parent），留給 P4 編排取用。
+    回 (anchor_asset, anchor_qc) 或 (None, None)。
+    """
+    passed = [(a, q) for a, q in cand_list if q.passed and q.loop_score is not None]
+    if not passed:
+        return None, None
+    passed.sort(key=lambda t: t[1].loop_score, reverse=True)
+
+    n = int(thresholds.get("nurture_candidates", 2))
+    loop_min = float(thresholds.get("loop_score_min", 0.70))
+    shortlist = passed[:n]
+
+    best = None            # (asset, qc)
+    best_score = -1.0
+    for asset, qc in shortlist:
+        stoploss.tick(job.id, "nurturing")
+        if not await stoploss.check(job.id, "nurturing", db):
+            raise StoplossExceeded("nurturing")
+
+        members_qc = []
+        for kind in ("variation", "extension"):
+            path = await _gen_family_member(kind, music_dna, qc.bpm, route, comfy, output_dir)
+            if path is None:
+                members_qc.append(None)
+                continue
+            mqc_data = await run_audio_qc(path, anchor_bpm=qc.bpm, thresholds=thresholds)
+            mqc = QcResult(id=str(uuid.uuid4()), **mqc_data)
+            db.add(mqc)
+            await db.flush()
+            db.add(Asset(
+                id=str(uuid.uuid4()), job_id=job.id, type="music", variant_index=0,
+                path=path, is_winner=False, qc_result_id=mqc.id, status="candidate",
+                meta={"role": kind, "parent": asset.id},
+            ))
+            members_qc.append(mqc)
+
+        cons = family_consistency(qc, members_qc)
+        logger.info("S-021: 候選 %s 家族一致性=%.3f loop=%.3f", asset.id, cons, qc.loop_score)
+        if qc.loop_score >= loop_min and cons > best_score:
+            best, best_score = (asset, qc), cons
+
+    if best is not None:
+        return best
+
+    # 全不達 loop_score_min → 退而求其次（第一個 passed），記 warning
+    fb_asset, fb_qc = passed[0]
+    fb_asset.meta = {**(fb_asset.meta or {}), "anchor_fallback": True}
+    logger.warning("S-021: job %s 無候選達 loop_score_min=%.2f → fallback 第一個 passed",
+                   job.id, loop_min)
+    return fb_asset, fb_qc
 
 
 def _plan_main_repeats(
