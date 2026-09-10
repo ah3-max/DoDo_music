@@ -35,6 +35,9 @@ FADE_SECS = 2.0                # 整片頭尾淡入淡出秒數
 CAPTION_SECS = 5.0             # 字卡顯示秒數
 IMAGE_CANDIDATES = 5           # 生圖數量（S-013）
 
+# 預設負向提示詞（P2；日後由 B 軌風格預設覆蓋，接手說明 §7.1）。
+DEFAULT_NEGATIVE = "blurry, low quality, distorted, text, watermark, deformed, extra limbs"
+
 # 字型搜尋順序（容忍找不到，會 fallback 到無字型的灰塊）
 _FONT_CANDIDATES = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -219,18 +222,58 @@ def _find_nodes_by_type(workflow: dict, class_type: str) -> list[str]:
     return [nid for nid, n in workflow.items() if n.get("class_type") == class_type]
 
 
-def _build_prompt_overrides(workflow: dict, prompt: str, seed: int) -> dict:
-    overrides: dict = {}
-    clip_nodes = _find_nodes_by_type(workflow, "CLIPTextEncode")
-    if clip_nodes:
-        overrides[clip_nodes[0]] = {"inputs": {"text": prompt}}
-    sampler_nodes = (
+def _locate_prompt_nodes(workflow: dict) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """沿 KSampler 的 positive/negative 連線定位正向/負向文字節點與 sampler 節點。
+
+    回 (positive_nid, negative_nid, sampler_nid)。這是兼容任何匯出 workflow 的關鍵：
+    不靠「第一/第二個 CLIPTextEncode」的順序假設，而是跟著 sampler 的實際接線走
+    （P2；video 與 bench 共用此定位，B 軌影片 workflow 也復用，接手說明 §4.4）。
+    找不到 sampler → fallback 用 CLIPTextEncode 的出現順序（第一=正向、第二=負向）。
+    """
+    samplers = (
         _find_nodes_by_type(workflow, "KSampler")
         + _find_nodes_by_type(workflow, "KSamplerAdvanced")
     )
-    if sampler_nodes:
-        overrides.setdefault(sampler_nodes[0], {"inputs": {}})
-        overrides[sampler_nodes[0]]["inputs"]["seed"] = seed
+    if samplers:
+        snid = samplers[0]
+        sinputs = workflow[snid].get("inputs", {})
+
+        def _linked(field: str) -> Optional[str]:
+            link = sinputs.get(field)
+            # ComfyUI 連線格式：[node_id, output_index]
+            if isinstance(link, (list, tuple)) and link and str(link[0]) in workflow:
+                return str(link[0])
+            return None
+
+        pos = _linked("positive")
+        neg = _linked("negative")
+        if pos or neg:
+            return pos, neg, snid
+
+    # fallback：無 sampler 或連線讀不到 → 靠 CLIPTextEncode 順序
+    clips = _find_nodes_by_type(workflow, "CLIPTextEncode")
+    pos = clips[0] if len(clips) >= 1 else None
+    neg = clips[1] if len(clips) >= 2 else None
+    snid = samplers[0] if samplers else None
+    return pos, neg, snid
+
+
+def _build_prompt_overrides(
+    workflow: dict, positive: str, seed: int, negative: Optional[str] = None,
+) -> dict:
+    """組 image workflow 覆寫：正向文字（必）、負向文字（可選）、sampler seed。
+
+    節點定位走 `_locate_prompt_nodes`（跟著 sampler 接線，不靠 CLIPTextEncode 順序）。
+    """
+    overrides: dict = {}
+    pos_nid, neg_nid, snid = _locate_prompt_nodes(workflow)
+    if pos_nid:
+        overrides[pos_nid] = {"inputs": {"text": positive}}
+    if negative is not None and neg_nid and neg_nid != pos_nid:
+        overrides[neg_nid] = {"inputs": {"text": negative}}
+    if snid:
+        overrides.setdefault(snid, {"inputs": {}})
+        overrides[snid]["inputs"]["seed"] = seed
     return overrides
 
 
