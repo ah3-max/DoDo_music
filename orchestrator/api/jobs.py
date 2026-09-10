@@ -309,6 +309,112 @@ async def gate_reject(
     return {"data": {"id": job_id, "gate": gate, "status": "rejected"}}
 
 
+# ── 互動重生 / 設為冠軍（P2 / FR-071 互動重生）─────────────────────────────────
+# 操作者在 Dashboard 按「重生此張」「設為冠軍」用。重生走 gpu_interactive（互動級即使
+# 尖峰也允許，不過 can_run），背景執行、端點立即回 202；不與主迴圈搶同一 render 中 job。
+
+_REGEN_ALLOWED = ("awaiting", "error", "ready")
+
+
+async def _regen_worker(job_id: str, old_asset_id: str, new_asset_id: str):
+    """背景：重生單張圖 → 新 Asset(candidate)、舊 Asset is_rejected=True。獨立 DB session。"""
+    from orchestrator.models.session import AsyncSessionLocal
+    from orchestrator.resources import get_governor
+    from orchestrator.routing import RoutingError, resolve_route
+    from orchestrator.clients.comfy import get_comfy_client
+    from orchestrator.services.video import _build_prompt_overrides, DEFAULT_NEGATIVE
+    import random as _random
+
+    async with AsyncSessionLocal() as db:
+        try:
+            job = (await db.execute(select(VideoJob).where(VideoJob.id == job_id))).scalar_one_or_none()
+            old = (await db.execute(select(Asset).where(Asset.id == old_asset_id))).scalar_one_or_none()
+            if not job or not old:
+                return
+            try:
+                route = await resolve_route("image", db)
+            except RoutingError as e:
+                logger.warning("regen: routing 失敗 job=%s: %s", job_id, e)
+                return
+            meta = dict(old.meta or {})
+            positive = meta.get("positive") or ""
+            negative = meta.get("negative") or DEFAULT_NEGATIVE
+            seed = _random.randint(0, 2**31 - 1)
+            overrides = _build_prompt_overrides(route["workflow_json"], positive, seed, negative=negative)
+            candidates_dir = os.path.join(job.project_dir, "candidates")
+            comfy = get_comfy_client()
+            governor = get_governor()
+            async with governor.acquire("gpu_interactive", job_id, timeout_secs=600.0):
+                paths = await comfy.submit_and_fetch(
+                    route["endpoint"], route["workflow_json"], overrides, candidates_dir
+                )
+            if not paths:
+                logger.warning("regen: 無產出 job=%s", job_id)
+                return
+            db.add(Asset(
+                id=new_asset_id, job_id=job_id, type=old.type,
+                variant_index=old.variant_index, path=paths[0],
+                is_winner=False, status="candidate",
+                meta={**meta, "positive": positive, "negative": negative,
+                      "seed": seed, "role": meta.get("role", "clip"), "regenerated_from": old_asset_id},
+            ))
+            old.is_rejected = True
+            await db.commit()
+            logger.info("regen done job=%s new_asset=%s", job_id, new_asset_id)
+        except Exception:
+            logger.exception("regen worker 失敗 job=%s", job_id)
+
+
+@router.post("/{job_id}/assets/{asset_id}/regenerate", status_code=202)
+async def regenerate_asset(
+    job_id: str, asset_id: str, db: AsyncSession = Depends(get_db)
+):
+    """互動重生此張（背景 gpu_interactive）。render 中的 job 拒 409，避免與主迴圈搶。"""
+    import asyncio
+    import uuid as _uuid
+    job = await _get_job_or_404(job_id, db)
+    asset = (await db.execute(
+        select(Asset).where(Asset.id == asset_id, Asset.job_id == job_id)
+    )).scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail={
+            "error": "not_found", "message": "素材不存在或不屬於此任務"})
+    if job.status not in _REGEN_ALLOWED:
+        raise HTTPException(status_code=409, detail={
+            "error": "conflict", "message": f"任務狀態 {job.status} 不可互動重生（render 中請稍候）"})
+
+    new_id = str(_uuid.uuid4())
+    asyncio.create_task(_regen_worker(job_id, asset_id, new_id))
+    return {"data": {"asset_id_new": new_id, "status": "rendering"}}
+
+
+@router.post("/{job_id}/assets/{asset_id}/select")
+async def select_asset(
+    job_id: str, asset_id: str, db: AsyncSession = Depends(get_db)
+):
+    """手動設冠軍：該 asset is_winner=True/selected，同 job 同 type 其他清 winner。
+
+    不自動放行 gate（img pending 仍需按「通過」）。
+    """
+    await _get_job_or_404(job_id, db)
+    asset = (await db.execute(
+        select(Asset).where(Asset.id == asset_id, Asset.job_id == job_id)
+    )).scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail={
+            "error": "not_found", "message": "素材不存在或不屬於此任務"})
+
+    await db.execute(
+        update(Asset).where(Asset.job_id == job_id, Asset.type == asset.type)
+        .values(is_winner=False)
+    )
+    asset.is_winner = True
+    asset.is_rejected = False
+    asset.status = "selected"
+    await db.commit()
+    return {"data": {"id": asset_id, "is_winner": True, "status": "selected"}}
+
+
 @router.post("/{job_id}/uploaded")
 async def mark_uploaded(job_id: str, db: AsyncSession = Depends(get_db)):
     """API-008：操作者標記「上傳完成」，記 uploaded_at 並寫稽核 log。"""
