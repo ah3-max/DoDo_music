@@ -22,6 +22,7 @@ from orchestrator.models.db import VideoJob
 from orchestrator.models.session import AsyncSessionLocal
 from orchestrator.resources import get_governor
 from orchestrator.scheduler import TaskClass, can_run
+from orchestrator.stoploss import StoplossExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +205,15 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
                 await db.commit()
                 logger.warning("Job %s stage %d cancelled by watchdog", job_id, job.stage)
                 await _notify_safe("error", job, stage=job.stage, reason=job.error_reason)
+                return
+            except StoplossExceeded as e:
+                # handler 內部迴圈達停損上限（P1）：三迴圈共用的唯一出口。
+                # 停下、標需人工介入、發 stoploss_hit（不無限退回，D-014）。
+                job.status = "error"
+                job.error_reason = f"stoploss: {e.loop_type} 達上限，需人工介入"[:500]
+                await db.commit()
+                logger.warning("Job %s stage %d 迴圈停損 (loop=%s) → error", job_id, job.stage, e.loop_type)
+                await _notify_safe("stoploss_hit", job, loop=e.loop_type, stage=job.stage)
                 return
             except Exception as exc:
                 logger.exception("Stage %d handler raised for job %s", job.stage, job_id)

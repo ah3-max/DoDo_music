@@ -169,8 +169,9 @@ async def test_music_stage_picks_anchor_and_mixes_final(db, tmp_path, monkeypatc
         llm=FakeLLM({"製作人": '{"key":"C","tempo_bpm":72,"instrumentation":["piano"],"mood":"calm"}'}),
     )
     # 候選是假 PNG，librosa 讀不了 → 必須 mock QC 給一個合格錨點，否則必回 False
-    async def _fake_qc(path, anchor_bpm=None):
-        return {"key": "C", "bpm": 72.0, "clipping": False, "silence": False,
+    async def _fake_qc(path, anchor_bpm=None, thresholds=None):
+        return {"key": "C", "bpm": 72.0, "lufs": -14.0, "clipping": False,
+                "silence": False, "loop_score": 0.9,
                 "deviation_from_anchor": None, "passed": True}
     monkeypatch.setattr(M, "run_audio_qc", _fake_qc)
 

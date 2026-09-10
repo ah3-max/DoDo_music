@@ -205,12 +205,25 @@ def _fake_librosa(y: np.ndarray, sr: int = 44100, bpm: float = 120.0,
     return lib
 
 
-def _run_qc(y: np.ndarray, anchor_bpm=None, **kw) -> dict:
+def _fake_pyloudnorm(lufs: float = -14.0) -> MagicMock:
+    """假 pyloudnorm：Meter(sr).integrated_loudness(y) → 固定 lufs（預設 -14，落在合格區間）。
+
+    真 pyloudnorm 是 C-extension，patch.dict 反覆載入會撞 'cannot load module more than
+    once'；這裡以 MagicMock 隔離，讓 LUFS 值可控、與 librosa 一樣走 mock。
+    """
+    pyln = MagicMock()
+    pyln.Meter.return_value.integrated_loudness.return_value = lufs
+    return pyln
+
+
+def _run_qc(y: np.ndarray, anchor_bpm=None, lufs: float = -14.0,
+            thresholds=None, **kw) -> dict:
     lib = _fake_librosa(y, **kw)
+    th = thresholds if thresholds is not None else {"lufs_min": -24.0, "lufs_max": -9.0}
     with __import__("unittest.mock", fromlist=["patch"]).patch.dict(
-        sys.modules, {"librosa": lib}
+        sys.modules, {"librosa": lib, "pyloudnorm": _fake_pyloudnorm(lufs)}
     ):
-        return _qc_sync("/fake/track.wav", anchor_bpm)
+        return _qc_sync("/fake/track.wav", anchor_bpm, th)
 
 
 # clipping / silence / passed

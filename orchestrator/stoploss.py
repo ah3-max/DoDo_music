@@ -19,6 +19,19 @@ from orchestrator.models.db import StoplossConfig
 logger = logging.getLogger(__name__)
 
 
+class StoplossExceeded(Exception):
+    """迴圈內停損達上限的統一例外（P1）。
+
+    music/選圖/育成等 handler 內部迴圈達停損上限即 raise 此例外；狀態機
+    `advance_job` 以 `except StoplossExceeded` 單一分支接住 → error + 通知
+    （接手說明 §4.3：這是三個迴圈共用的唯一停損出口，B 軌迴圈也丟這個）。
+    """
+
+    def __init__(self, loop_type: str):
+        self.loop_type = loop_type
+        super().__init__(f"stoploss: {loop_type} 達上限")
+
+
 @dataclass
 class LoopState:
     loop_type: str

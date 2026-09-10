@@ -35,6 +35,8 @@ from orchestrator.clients.llm import get_llm_client
 from orchestrator.models.db import Asset, DnaScript, QcResult, VideoJob
 from orchestrator.qc.audio import run_audio_qc
 from orchestrator.routing import RoutingError, resolve_route
+from orchestrator.stoploss import StoplossExceeded, get_stoploss_manager
+from orchestrator.system_kv import get_qc_thresholds
 from orchestrator.utils import parse_llm_json, run_ffmpeg, run_ffprobe
 
 logger = logging.getLogger(__name__)
@@ -68,11 +70,13 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
     os.makedirs(candidates_dir, exist_ok=True)
     comfy = get_comfy_client()
     music_prompt = _music_dna_to_prompt(music_dna)
+    thresholds = await get_qc_thresholds(db)
 
     # ── 4. 生候選 + QC + 選錨點 ────────────────────────────────
     anchor_path: Optional[str] = None
     anchor_bpm: Optional[float] = None
     anchor_asset: Optional[Asset] = None
+    anchor_qc: Optional[QcResult] = None
 
     for i in range(MUSIC_CANDIDATES):
         overrides = _build_music_overrides(route["workflow_json"], music_prompt, music_dna)
@@ -85,7 +89,7 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
             continue
 
         for path in paths:
-            qc_data = await run_audio_qc(path)
+            qc_data = await run_audio_qc(path, thresholds=thresholds)
             qc = QcResult(id=str(uuid.uuid4()), **qc_data)
             db.add(qc)
             await db.flush()
@@ -99,29 +103,40 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
                 is_winner=False,
                 qc_result_id=qc.id,
                 status="candidate",
+                meta={"role": "candidate", "round": i},
             )
             db.add(asset)
             await db.flush()
 
+            # P1：錨點先維持「第一個 passed」（P3 換家族一致性）
             if qc.passed and anchor_path is None:
                 anchor_path = path
                 anchor_bpm = qc.bpm
                 anchor_asset = asset
-
-    await db.commit()
+                anchor_qc = qc
 
     if not anchor_path:
+        await db.commit()
         logger.error("S-015: no QC-passing candidate for job %s", job.id)
         return False
 
     anchor_asset.is_winner = True
     anchor_asset.status = "selected"
+    # 錨點自身對「自己」偏離 0：補寫讓 music auto gate 讀到完整指標（否則 deviation=None → fail-closed）
+    anchor_qc.deviation_from_anchor = 0.0
     await db.commit()
     logger.info("S-015 done: job=%s anchor=%s bpm=%.1f", job.id, anchor_path, anchor_bpm or 0)
 
-    # ── 5. 功能段：進場 + 收尾 ────────────────────────────────
-    intro_path = await _gen_functional_segment("intro", music_dna, route, comfy, candidates_dir)
-    outro_path = await _gen_functional_segment("outro", music_dna, route, comfy, candidates_dir)
+    # ── 5. 功能段：進場 + 收尾（跑 QC，不合格則重生，受 qc 停損）───────────────
+    stoploss = get_stoploss_manager()
+    intro_path = await _gen_functional_segment_qc(
+        "intro", music_dna, route, comfy, candidates_dir,
+        anchor_bpm, thresholds, job, db, stoploss,
+    )
+    outro_path = await _gen_functional_segment_qc(
+        "outro", music_dna, route, comfy, candidates_dir,
+        anchor_bpm, thresholds, job, db, stoploss,
+    )
 
     # ── 6. 音樂編排：拼接到 target 長度 ────────────────────────
     target_secs = job.length_target_min * 60
@@ -294,30 +309,87 @@ def _build_music_overrides(workflow: dict, prompt: str, music_dna: dict | None =
     return overrides
 
 
-async def _gen_functional_segment(
+def _segment_prompt(segment_type: str, music_dna: dict) -> tuple[dict, str]:
+    """組出功能段的 DNA 變體與 prompt（進場/收尾/對比段等）。"""
+    variation = dict(music_dna)
+    prefix = {
+        "intro": "gentle opening, ",
+        "outro": "gentle closing, ",
+        "contrast": "sparse breakdown, fewer instruments, same key and tempo, ",
+    }.get(segment_type, "")
+    if prefix:
+        variation["mood"] = prefix + variation.get("mood", "")
+    return variation, _music_dna_to_prompt(variation)
+
+
+async def _gen_functional_segment_qc(
     segment_type: str,
     music_dna: dict,
     route: dict,
     comfy,
     output_dir: str,
+    anchor_bpm: Optional[float],
+    thresholds: dict,
+    job: VideoJob,
+    db: AsyncSession,
+    stoploss,
 ) -> Optional[str]:
-    """生成進場/收尾功能段；失敗回 None。"""
-    variation = dict(music_dna)
-    if segment_type == "intro":
-        variation["mood"] = "gentle opening, " + variation.get("mood", "")
-    elif segment_type == "outro":
-        variation["mood"] = "gentle closing, " + variation.get("mood", "")
+    """生成功能段（進場/收尾/對比段），跑 QC；不合格則重生，受 `qc` 停損（D7）。
 
-    prompt = _music_dna_to_prompt(variation)
+    - 每次生成結果都存 Asset（`meta.role=segment_type`），落選標 is_rejected=True。
+    - 合格（passed 且 deviation ≤ 門檻）→ 回該段路徑。
+    - 達 `qc` 停損上限 → raise StoplossExceeded("qc")（狀態機統一接住 → error）。
+    - workflow 生成本身失敗（例外）不計入 QC 停損，直接視為該輪不合格續生。
+    """
+    variation, prompt = _segment_prompt(segment_type, music_dna)
     overrides = _build_music_overrides(route["workflow_json"], prompt, variation)
-    try:
-        paths = await comfy.submit_and_fetch(
-            route["endpoint"], route["workflow_json"], overrides, output_dir
+    dev_max = float(thresholds.get("deviation_max", 0.10))
+
+    while True:
+        stoploss.tick(job.id, "qc")
+        if not await stoploss.check(job.id, "qc", db):
+            raise StoplossExceeded("qc")
+
+        path: Optional[str] = None
+        try:
+            paths = await comfy.submit_and_fetch(
+                route["endpoint"], route["workflow_json"], overrides, output_dir
+            )
+            path = paths[0] if paths else None
+        except Exception as e:
+            logger.warning("S-016: %s segment gen failed: %s", segment_type, e)
+
+        if path is None:
+            continue  # 生成失敗 → 續生（受停損上限保護）
+
+        qc_data = await run_audio_qc(path, anchor_bpm=anchor_bpm, thresholds=thresholds)
+        qc = QcResult(id=str(uuid.uuid4()), **qc_data)
+        db.add(qc)
+        await db.flush()
+
+        dev = qc.deviation_from_anchor
+        ok = bool(qc.passed) and (dev is None or dev <= dev_max)
+
+        asset = Asset(
+            id=str(uuid.uuid4()),
+            job_id=job.id,
+            type="music",
+            variant_index=0,
+            path=path,
+            is_winner=False,
+            is_rejected=not ok,
+            qc_result_id=qc.id,
+            status="candidate" if ok else "archived",
+            meta={"role": segment_type},
         )
-        return paths[0] if paths else None
-    except Exception as e:
-        logger.warning("S-016: %s segment gen failed: %s", segment_type, e)
-        return None
+        db.add(asset)
+        await db.commit()
+
+        if ok:
+            logger.info("S-016: %s 功能段 QC 合格 job=%s", segment_type, job.id)
+            return path
+        logger.info("S-016: %s 功能段 QC 不合格 (passed=%s dev=%s) → 重生 job=%s",
+                    segment_type, qc.passed, dev, job.id)
 
 
 def _plan_main_repeats(
