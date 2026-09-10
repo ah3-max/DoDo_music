@@ -35,6 +35,7 @@ from orchestrator.clients.llm import get_llm_client
 from orchestrator.models.db import Asset, DnaScript, QcResult, VideoJob
 from orchestrator.qc.audio import run_audio_qc
 from orchestrator.routing import RoutingError, resolve_route
+from orchestrator.services.arrangement import plan_arrangement, plan_two_pieces
 from orchestrator.stoploss import StoplossExceeded, get_stoploss_manager
 from orchestrator.system_kv import get_qc_thresholds
 from orchestrator.utils import parse_llm_json, run_ffmpeg, run_ffprobe
@@ -181,19 +182,32 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
         anchor_bpm, thresholds, job, db, stoploss,
     )
 
-    # ── 6. 音樂編排：拼接到 target 長度 ────────────────────────
+    # ── 5b. 對比段（breakdown）+ 蒐集家族素材（S-023）────────────────────────
+    contrast_path = await _gen_functional_segment_qc(
+        "contrast", music_dna, route, comfy, candidates_dir,
+        anchor_bpm, thresholds, job, db, stoploss,
+    )
+    family = await _collect_family(job, anchor_asset.id, db)
+
+    # ── 6. 音樂編排：完整素材家族 → plan_arrangement → 響度標準化 ──────────────
     target_secs = job.length_target_min * 60
     music_dir = os.path.join(job.project_dir, "selected")
     os.makedirs(music_dir, exist_ok=True)
     full_music_path = os.path.join(music_dir, "music_full.aac")
 
-    ok = await _arrange_music(
-        anchor_path=anchor_path,
-        intro_path=intro_path,
-        outro_path=outro_path,
-        target_secs=target_secs,
-        output_path=full_music_path,
-    )
+    segment_paths = {"main": anchor_path}
+    if intro_path:
+        segment_paths["intro"] = intro_path
+    if outro_path:
+        segment_paths["outro"] = outro_path
+    if contrast_path:
+        segment_paths["contrast"] = contrast_path
+    if family.get("variation"):
+        segment_paths["variation"] = family["variation"]
+    if family.get("extension"):
+        segment_paths["extension"] = family["extension"]
+
+    ok = await _arrange_family(segment_paths, target_secs, full_music_path)
     if not ok:
         logger.error("S-016: music arrangement failed for job %s", job.id)
         return False
@@ -532,6 +546,99 @@ async def _select_anchor_by_nurture(
     logger.warning("S-021: job %s 無候選達 loop_score_min=%.2f → fallback 第一個 passed",
                    job.id, loop_min)
     return fb_asset, fb_qc
+
+
+async def _collect_family(job: VideoJob, anchor_id: str, db: AsyncSession) -> dict:
+    """從 DB 撈 P3 育成產出的家族成員（variation/extension），各取一段（優先屬本錨點）。
+
+    回 {"variation": path?, "extension": path?}（缺者不含鍵）。
+    """
+    rows = (await db.execute(
+        select(Asset).where(
+            Asset.job_id == job.id, Asset.type == "music",
+            Asset.is_rejected.is_(False),
+        )
+    )).scalars().all()
+    out: dict = {}
+    for role in ("variation", "extension"):
+        # 優先屬本錨點的成員，其次任一同 role
+        own = [a for a in rows if (a.meta or {}).get("role") == role
+               and (a.meta or {}).get("parent") == anchor_id]
+        any_role = [a for a in rows if (a.meta or {}).get("role") == role]
+        pick = (own or any_role)
+        if pick:
+            out[role] = pick[0].path
+    return out
+
+
+async def _probe_duration(path: str, fallback: float = 60.0) -> float:
+    """ffprobe 取時長（秒）；失敗回 fallback。"""
+    try:
+        _, stdout, _ = await run_ffprobe(
+            "-v", "quiet", "-print_format", "json", "-show_format", path,
+        )
+        return float(json.loads(stdout)["format"]["duration"])
+    except Exception:
+        return fallback
+
+
+async def _arrange_family(
+    segment_paths: dict, target_secs: int, output_path: str,
+) -> bool:
+    """完整素材家族編排（S-023）：plan_arrangement 排序 → 段落級響度 → 硬切 concat → 整段響度。
+
+    - 段落間硬切（D-011），無淡化。
+    - 段落級 loudnorm 拉齊音量避免硬切落差；整段雙趟 loudnorm 到 I=-14（FR-055）。
+    - > 2 小時：plan_two_pieces 拆兩首（同素材、段序不同），首尾相接。
+    main 不存在則回退舊 _arrange_music（僅 intro/main/outro）。
+    """
+    if "main" not in segment_paths:
+        return False
+
+    durs = {role: await _probe_duration(p) for role, p in segment_paths.items()}
+    if target_secs > 3600:
+        pieces = plan_two_pieces(target_secs, durs)
+        sequence = [s for piece in pieces for s in piece]
+    else:
+        sequence = plan_arrangement(target_secs, durs)
+
+    if not sequence:
+        # 保底：家族不全時退回舊編排（intro/main/outro）
+        return await _arrange_music(
+            anchor_path=segment_paths["main"],
+            intro_path=segment_paths.get("intro"),
+            outro_path=segment_paths.get("outro"),
+            target_secs=target_secs,
+            output_path=output_path,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="bgmf_arr_") as tmp:
+        # 段落級響度（每個 unique role 標準化一次）
+        norm: dict = {}
+        for role, p in segment_paths.items():
+            npath = os.path.join(tmp, f"{role}.wav")
+            norm[role] = npath if await _normalize_segment(p, npath) else p
+
+        # 依序列硬切 concat
+        concat_list = os.path.join(tmp, "arr_concat.txt")
+        with open(concat_list, "w") as f:
+            for role in sequence:
+                p = norm.get(role)
+                if p and os.path.exists(p):
+                    f.write(f"file '{p}'\n")
+
+        raw_concat = os.path.join(tmp, "arr_raw.wav")
+        rc, err = await run_ffmpeg(
+            "-f", "concat", "-safe", "0", "-i", concat_list,
+            "-t", str(target_secs), "-c:a", "pcm_s16le", "-ar", "44100",
+            raw_concat,
+        )
+        if rc != 0:
+            logger.error("S-023 arrange: concat 失敗: %s", err)
+            return False
+
+        # 整段雙趟 loudnorm → 輸出
+        return await _normalize_master(raw_concat, output_path)
 
 
 def _plan_main_repeats(
