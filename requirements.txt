@@ -14,6 +14,7 @@ apscheduler==3.10.4
 pillow==11.0.0
 psutil==6.1.1           # 硬體監控 CPU/RAM 取樣（Part 3 根因1：未裝→cpu_pct/ram_pct 恆 0）
 librosa==0.10.2
+pyloudnorm==0.1.1        # S-022 LUFS integrated loudness（純 Python，依賴 numpy/scipy）
 python-dotenv==1.0.1
 tenacity==9.0.0
 pytest==8.3.4

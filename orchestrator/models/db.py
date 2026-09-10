@@ -120,6 +120,10 @@ class Asset(Base):
     is_winner = Column(Boolean, nullable=False, default=False)
     is_rejected = Column(Boolean, nullable=False, default=False)
     qc_result_id = Column(UUID(as_uuid=False), ForeignKey("qc_result.id"), nullable=True)
+    # 產物中繼資料（P1 建欄，A/B 兩軌共寫；鍵名凍結見接手說明 §4.3）：
+    #   positive/negative/seed/round/score/role(intro|outro|variation|extension|contrast|clip)
+    #   /parent/anchor_fallback。新增鍵先於 §4.3 登記。
+    meta = Column(JSONB, nullable=False, default=dict)
     status = Column(
         Enum("candidate", "selected", "archived", name="asset_status"),
         nullable=False, default="candidate",
@@ -149,6 +153,7 @@ class QcResult(Base):
     clipping = Column(Boolean, nullable=True)
     silence = Column(Boolean, nullable=True)
     deviation_from_anchor = Column(Float, nullable=True)
+    loop_score = Column(Float, nullable=True)          # 可循環性 0~1（P1/D6）
     passed = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
