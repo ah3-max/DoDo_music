@@ -26,6 +26,8 @@ from orchestrator.clients.comfy import get_comfy_client
 from orchestrator.clients.llm import get_llm_client
 from orchestrator.models.db import Asset, DnaScript, VideoJob
 from orchestrator.routing import RoutingError, resolve_route
+from orchestrator.stoploss import StoplossExceeded, get_stoploss_manager
+from orchestrator.system_kv import get_qc_thresholds
 from orchestrator.utils import parse_llm_json, run_ffmpeg, run_ffprobe
 
 logger = logging.getLogger(__name__)
@@ -53,7 +55,13 @@ _FONT_CANDIDATES = [
 # ─────────────────────────────────────────────────
 
 async def run_image_stage(job: VideoJob, db: AsyncSession) -> bool:
-    """Stage 2：依 DNA.visual_style 生 5 張圖，評審選冠軍，寫 Asset。"""
+    """Stage 2：冠軍挑戰選圖（S-020）。
+
+    每輪生 IMAGE_CANDIDATES 張 → 評審回每張分數＋整批是否達標：
+      - 整批達標：取該輪冠軍，與跨輪最佳成對比較（無進步留舊）→ 結束。
+      - 整批不達標：提示詞工程師依評審反饋改正/負向 prompt → 下一輪。
+    受 `selection` 停損（達上限 raise StoplossExceeded → 狀態機標 error，不無限重生）。
+    """
     dna = await _get_dna(job, db)
     if not dna or not dna.visual_style:
         logger.error("S-013: no visual_style in DNA for job %s", job.id)
@@ -65,42 +73,89 @@ async def run_image_stage(job: VideoJob, db: AsyncSession) -> bool:
         logger.error("S-013: routing error for job %s: %s", job.id, e)
         return False
 
-    prompt = _build_image_prompt(dna.visual_style)
+    thresholds = await get_qc_thresholds(db)
+    img_pass_score = float(thresholds.get("img_pass_score", 6.0))
     candidates_dir = os.path.join(job.project_dir, "candidates")
     comfy = get_comfy_client()
-    all_paths: list[str] = []
+    workflow = route["workflow_json"]
+    stoploss = get_stoploss_manager()
 
-    for i in range(IMAGE_CANDIDATES):
-        seed = random.randint(0, 2**31 - 1)
-        overrides = _build_prompt_overrides(route["workflow_json"], prompt, seed)
-        try:
-            paths = await comfy.submit_and_fetch(
-                route["endpoint"], route["workflow_json"], overrides, candidates_dir
+    positive = _build_image_prompt(dna.visual_style)
+    negative = DEFAULT_NEGATIVE
+    best_asset: Optional[Asset] = None   # 跨輪最佳（ORM Asset）
+    best_path: Optional[str] = None
+    round_no = 0
+
+    while True:
+        stoploss.tick(job.id, "selection")
+        if not await stoploss.check(job.id, "selection", db):
+            raise StoplossExceeded("selection")
+
+        # ── 生一批候選 ────────────────────────────────────────────
+        batch: list[tuple[str, int]] = []   # (path, seed)
+        for _ in range(IMAGE_CANDIDATES):
+            seed = random.randint(0, 2**31 - 1)
+            overrides = _build_prompt_overrides(workflow, positive, seed, negative=negative)
+            try:
+                paths = await comfy.submit_and_fetch(
+                    route["endpoint"], workflow, overrides, candidates_dir
+                )
+                for p in paths:
+                    batch.append((p, seed))
+            except Exception as e:
+                logger.warning("S-013: image gen failed for job %s: %s", job.id, e)
+
+        valid = [(p, s) for p, s in batch if _basic_image_filter(p)] or batch
+        if not valid:
+            logger.warning("S-013: round %d 無有效候選 job=%s → 重生", round_no, job.id)
+            round_no += 1
+            continue
+
+        # ── 評審 ──────────────────────────────────────────────────
+        review = await _llm_review_batch(dna, [p for p, _ in valid], db, img_pass_score)
+        scores = review["scores"]
+
+        # ── 存本輪每張 Asset（含 meta.score）───────────────────────
+        round_assets: list[Asset] = []
+        for i, (p, s) in enumerate(valid):
+            sc = scores[i] if i < len(scores) else 0.0
+            a = Asset(
+                id=str(uuid.uuid4()), job_id=job.id, type="image",
+                variant_index=i, path=p, is_winner=False, status="candidate",
+                meta={"positive": positive, "negative": negative,
+                      "seed": s, "round": round_no, "score": sc},
             )
-            all_paths.extend(paths)
-        except Exception as e:
-            logger.warning("S-013: image %d generation failed for job %s: %s", i, job.id, e)
+            db.add(a)
+            round_assets.append(a)
+        await db.flush()
 
-    if not all_paths:
-        logger.error("S-013: all image generations failed for job %s", job.id)
-        return False
+        # ── 本輪冠軍（達標用 winner_index；否則取最高分做暫定）────────
+        widx = review["winner_index"]
+        if not (0 <= widx < len(valid)):
+            widx = max(range(len(scores)), key=lambda i: scores[i]) if scores else 0
+        round_winner = round_assets[widx]
+        round_winner_path = valid[widx][0]
 
-    valid_paths = [p for p in all_paths if _basic_image_filter(p)] or all_paths
-    winner_idx = await _llm_select_winner(dna, valid_paths, db)
+        # ── 跨輪最佳：成對比較，無進步留舊 ─────────────────────────
+        if best_asset is None:
+            best_asset, best_path = round_winner, round_winner_path
+        elif await _llm_pairwise_better(round_winner_path, best_path, db):
+            best_asset, best_path = round_winner, round_winner_path
 
-    for i, path in enumerate(valid_paths):
-        is_winner = i == winner_idx
-        db.add(Asset(
-            id=str(uuid.uuid4()),
-            job_id=job.id,
-            type="image",
-            variant_index=i,
-            path=path,
-            is_winner=is_winner,
-            status="selected" if is_winner else "candidate",
-        ))
+        if review["batch_ok"]:
+            break
+
+        # ── 整批不達標：提示詞工程師改 prompt 再來一輪 ─────────────
+        positive, negative = await _rewrite_prompt(
+            dna, review["feedback"], positive, negative, db
+        )
+        round_no += 1
+
+    best_asset.is_winner = True
+    best_asset.status = "selected"
     await db.commit()
-    logger.info("S-013 done: job=%s candidates=%d winner=%d", job.id, len(valid_paths), winner_idx)
+    logger.info("S-013 done: job=%s rounds=%d winner_round=%s",
+                job.id, round_no + 1, best_asset.meta.get("round"))
     return True
 
 
@@ -318,6 +373,101 @@ async def _llm_select_winner(dna: DnaScript, paths: list[str], db: AsyncSession)
     except Exception as e:
         logger.warning("S-013: LLM reviewer failed: %s", e)
     return 0
+
+
+async def _llm_review_batch(
+    dna: DnaScript, paths: list[str], db: AsyncSession, img_pass_score: float,
+) -> dict:
+    """評審整批（reviewer.md 格式）→ {scores, winner_index, batch_ok, feedback}。
+
+    fail-closed（D2）：LLM 失敗或 JSON 壞 → batch_ok=False、feedback="評審失敗"，
+    走重生而非硬選（不誤放）。scores 對齊 paths 長度（缺補 0）。
+    """
+    n = len(paths)
+    llm = get_llm_client()
+    vs = json.dumps(dna.visual_style or {}, ensure_ascii=False)
+    messages = [{
+        "role": "user",
+        "content": (
+            f"以下是依 DNA 視覺風格生成的 {n} 張候選圖片（編號 0 到 {n-1}）。\n"
+            f"DNA 視覺風格：{vs}\n"
+            "請依評分維度為每張評分並選冠軍，全部總分 < 6 時 winner_index 設 -1。\n"
+            "只輸出 reviewer 規範的 JSON（含 scores 陣列與 winner_index）。"
+        ),
+    }]
+    try:
+        raw = await llm.chat("評審", messages, db=db, images=paths)
+        result = parse_llm_json(raw, fallback=None)
+        if not result:
+            raise ValueError("評審回傳非 JSON")
+        raw_scores = result.get("scores", [])
+        scores = [0.0] * n
+        for item in raw_scores:
+            idx = item.get("index")
+            if isinstance(idx, int) and 0 <= idx < n:
+                scores[idx] = float(item.get("total", 0.0))
+        winner_index = int(result.get("winner_index", -1))
+        batch_ok = winner_index >= 0 and (max(scores) if scores else 0.0) >= img_pass_score
+        feedback = result.get("reason", "") or ""
+        return {"scores": scores, "winner_index": winner_index,
+                "batch_ok": batch_ok, "feedback": feedback}
+    except Exception as e:
+        logger.warning("S-013: 評審失敗 job → fail-closed 重生: %s", e)
+        return {"scores": [0.0] * n, "winner_index": -1,
+                "batch_ok": False, "feedback": "評審失敗"}
+
+
+async def _llm_pairwise_better(new_path: str, old_path: str, db: AsyncSession) -> bool:
+    """評審角色成對比較新舊冠軍：新的較佳回 True。例外 → False（保守留舊）。"""
+    llm = get_llm_client()
+    messages = [{
+        "role": "user",
+        "content": (
+            "以下兩張圖：第 0 張為『新候選』、第 1 張為『舊冠軍』。\n"
+            "哪張整體更符合品質與循環可行性？\n"
+            '只輸出 JSON：{"better": "new" 或 "old"}'
+        ),
+    }]
+    try:
+        raw = await llm.chat("評審", messages, db=db, images=[new_path, old_path])
+        result = parse_llm_json(raw, fallback=None)
+        return bool(result) and str(result.get("better")).lower() == "new"
+    except Exception as e:
+        logger.warning("S-013: 成對比較失敗 → 保守留舊: %s", e)
+        return False
+
+
+async def _rewrite_prompt(
+    dna: DnaScript, feedback: str, positive: str, negative: str, db: AsyncSession,
+) -> tuple[str, str]:
+    """提示詞工程師（prompt_engineer.md）依評審反饋改寫正/負向 prompt。
+
+    LLM 失敗 → 保底：在既有正向後綴反饋、負向沿用 DEFAULT_NEGATIVE，確保仍有變化。
+    """
+    llm = get_llm_client()
+    vs = json.dumps(dna.visual_style or {}, ensure_ascii=False)
+    messages = [{
+        "role": "user",
+        "content": (
+            f"DNA 視覺風格：{vs}\n"
+            f"上一批正向 prompt：{positive}\n"
+            f"上一批負向 prompt：{negative}\n"
+            f"評審反饋：{feedback}\n"
+            "請改寫以提升下一批品質，只輸出 prompt_engineer 規範的 JSON。"
+        ),
+    }]
+    try:
+        raw = await llm.chat("提示詞工程師", messages, db=db)
+        result = parse_llm_json(raw, fallback=None)
+        if result:
+            new_pos = (result.get("new_positive_prompt") or "").strip() or positive
+            new_neg = (result.get("new_negative_prompt") or "").strip() or negative
+            return new_pos, new_neg
+    except Exception as e:
+        logger.warning("S-013: 提示詞工程師失敗 → 保底微調: %s", e)
+    # 保底：確保第二輪 prompt ≠ 第一輪
+    suffix = feedback.strip() or "improve composition and lighting"
+    return f"{positive}, {suffix}", negative
 
 
 def _similarity_fallback(reason: str) -> float:

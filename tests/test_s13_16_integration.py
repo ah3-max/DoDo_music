@@ -86,7 +86,8 @@ async def test_image_stage_produces_5_candidates_and_one_winner(db, tmp_path, mo
     job = await _setup(db, tmp_path, stage=2)
     install_service_fakes(
         monkeypatch, "orchestrator.services.video",
-        comfy=FakeComfy(), llm=FakeLLM({"評審": '{"winner_index": 0}'}),
+        comfy=FakeComfy(),
+        llm=FakeLLM({"評審": '{"scores": [{"index": 0, "total": 8.0}], "winner_index": 0}'}),
     )
 
     assert await V.run_image_stage(job, db) is True
