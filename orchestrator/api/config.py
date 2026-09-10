@@ -253,3 +253,44 @@ async def update_retention(body: List[RetentionUpdate], db: AsyncSession = Depen
         row.enabled = item.enabled
     await db.commit()
     return {"data": "ok"}
+
+
+# ── /qc  (P1/S-022：自動判定門檻，單一來源 system_kv 'qc_thresholds') ──────────
+# gate 與 QC 迴圈的數值門檻都讀這份；前端「自動判定門檻」表單（P6）讀寫此端點。
+
+class QcThresholdsUpdate(BaseModel):
+    lufs_min: float
+    lufs_max: float
+    deviation_max: float
+    loop_score_min: float
+    img_pass_score: float
+    nurture_candidates: int
+
+
+@router.get("/qc")
+async def get_qc(db: AsyncSession = Depends(get_db)):
+    from orchestrator.system_kv import get_qc_thresholds
+    return {"data": await get_qc_thresholds(db)}
+
+
+@router.put("/qc")
+async def update_qc(body: QcThresholdsUpdate, db: AsyncSession = Depends(get_db)):
+    if body.lufs_min >= body.lufs_max:
+        raise HTTPException(status_code=422, detail={
+            "error": "invalid_range", "message": "lufs_min 必須 < lufs_max"
+        })
+    if not (0.0 <= body.deviation_max <= 1.0):
+        raise HTTPException(status_code=422, detail={
+            "error": "out_of_range", "message": "deviation_max 需 0~1"
+        })
+    if not (0.0 <= body.loop_score_min <= 1.0):
+        raise HTTPException(status_code=422, detail={
+            "error": "out_of_range", "message": "loop_score_min 需 0~1"
+        })
+    if body.img_pass_score < 0 or body.nurture_candidates < 1:
+        raise HTTPException(status_code=422, detail={
+            "error": "out_of_range", "message": "img_pass_score≥0、nurture_candidates≥1"
+        })
+    from orchestrator.system_kv import set_json
+    await set_json(db, "qc_thresholds", body.dict())
+    return {"data": body.dict()}

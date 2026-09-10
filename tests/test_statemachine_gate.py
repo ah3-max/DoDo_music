@@ -250,17 +250,21 @@ async def test_eval_img_no_winner_rejects():
 
 @pytest.mark.asyncio
 async def test_eval_music_pass_within_threshold():
-    from orchestrator.gates import evaluate_auto_gate, DEVIATION_MAX
+    from orchestrator.gates import evaluate_auto_gate
+    from orchestrator.system_kv import DEFAULT_QC_THRESHOLDS
+    dev_max = DEFAULT_QC_THRESHOLDS["deviation_max"]
     job = MagicMock(id="J-0001")
-    qc = SimpleNamespace(passed=True, deviation_from_anchor=DEVIATION_MAX - 0.01, lufs=-14.0)
+    qc = SimpleNamespace(passed=True, deviation_from_anchor=dev_max - 0.01, lufs=-14.0)
     assert await evaluate_auto_gate("music", job, _db_returning(first=qc)) == "pass"
 
 
 @pytest.mark.asyncio
 async def test_eval_music_over_threshold_rejects():
-    from orchestrator.gates import evaluate_auto_gate, DEVIATION_MAX
+    from orchestrator.gates import evaluate_auto_gate
+    from orchestrator.system_kv import DEFAULT_QC_THRESHOLDS
+    dev_max = DEFAULT_QC_THRESHOLDS["deviation_max"]
     job = MagicMock(id="J-0001")
-    qc = SimpleNamespace(passed=True, deviation_from_anchor=DEVIATION_MAX + 0.5, lufs=-14.0)
+    qc = SimpleNamespace(passed=True, deviation_from_anchor=dev_max + 0.5, lufs=-14.0)
     assert await evaluate_auto_gate("music", job, _db_returning(first=qc)) == "reject"
 
 

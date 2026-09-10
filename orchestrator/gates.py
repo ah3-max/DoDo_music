@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from orchestrator.models.db import Asset, DnaScript, QcResult
-from orchestrator.system_kv import DEFAULT_GATES, get_json
+from orchestrator.system_kv import DEFAULT_GATES, get_json, get_qc_thresholds
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +31,8 @@ GATE_KEYS = ("dna", "img", "music", "upload")
 #   upload→ 永遠 manual，不進 auto
 GATE_LOOP = {"img": "selection", "music": "qc"}
 
-# music auto 判定：偏離錨點上限。TODO(S-026): 移到設定表（gate 門檻設定面）。
-DEVIATION_MAX = 0.10
+# music auto 判定的數值門檻改由 system_kv 'qc_thresholds' 單一來源提供（P1）；
+# 舊 DEVIATION_MAX 常數已移除，避免第二份門檻漂移（見 DEFAULT_QC_THRESHOLDS）。
 
 
 async def get_gate_modes(db: AsyncSession) -> dict:
@@ -97,22 +97,27 @@ async def _eval_img(job, db: AsyncSession) -> str:
 
 
 async def _eval_music(job, db: AsyncSession) -> str:
+    # 判定對象＝該 job 的**錨點**（Asset.is_winner）QcResult，避免功能段 QC 蓋掉判定
+    # （P1：功能段也會產 QcResult，若取「最新一筆任意 music QC」會誤判）。
     qc = (await db.execute(
         select(QcResult)
         .join(Asset, Asset.qc_result_id == QcResult.id)
-        .where(Asset.job_id == job.id, Asset.type == "music")
+        .where(Asset.job_id == job.id, Asset.type == "music", Asset.is_winner.is_(True))
         .order_by(QcResult.created_at.desc())
     )).scalars().first()
     if qc is None:
-        logger.warning("auto gate music: job %s 無 QcResult → fail-closed reject", job.id)
+        logger.warning("auto gate music: job %s 無錨點 QcResult → fail-closed reject", job.id)
         return "reject"
-    # QC 未產出關鍵指標（lufs 待 S-022；deviation 未算）→ 不可誤放
+    # QC 未產出關鍵指標（deviation / lufs）→ 不可誤放
     if qc.deviation_from_anchor is None or qc.lufs is None:
         logger.warning("auto gate music: job %s QC 指標未產出 (deviation=%r lufs=%r) → fail-closed reject",
                        job.id, qc.deviation_from_anchor, qc.lufs)
         return "reject"
-    if qc.passed and qc.deviation_from_anchor <= DEVIATION_MAX:
+    th = await get_qc_thresholds(db)
+    dev_ok = qc.deviation_from_anchor <= th["deviation_max"]
+    lufs_ok = th["lufs_min"] <= qc.lufs <= th["lufs_max"]
+    if qc.passed and dev_ok and lufs_ok:
         return "pass"
-    logger.info("auto gate music: job %s 不合格 (passed=%s deviation=%.3f) → reject",
-                job.id, qc.passed, qc.deviation_from_anchor)
+    logger.info("auto gate music: job %s 不合格 (passed=%s dev=%.3f lufs=%.1f) → reject",
+                job.id, qc.passed, qc.deviation_from_anchor, qc.lufs)
     return "reject"
