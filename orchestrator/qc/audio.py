@@ -70,7 +70,7 @@ def _loop_score(y, sr) -> Optional[float]:
     return max(0.0, min(1.0, score))
 
 
-def _qc_sync(path: str, anchor_bpm: Optional[float], thresholds: Optional[dict]) -> dict:
+def _qc_sync(path: str, anchor_bpm: Optional[float] = None, thresholds: Optional[dict] = None) -> dict:
     th = thresholds or {}
     lufs_min = float(th.get("lufs_min", _FALLBACK_LUFS_MIN))
     lufs_max = float(th.get("lufs_max", _FALLBACK_LUFS_MAX))
