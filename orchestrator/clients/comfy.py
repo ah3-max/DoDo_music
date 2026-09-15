@@ -76,14 +76,57 @@ class ComfyClient:
         endpoint: str,
         workflow_json: Dict[str, Any],
         prompt_overrides: Optional[Dict[str, Any]] = None,
+        randomize_missing_seed: bool = True,
     ) -> str:
         """
         workflow_json 為 ComfyUI API 格式 JSON。
         prompt_overrides 格式：{ "node_id": { "inputs": { "field": value } } }
+        randomize_missing_seed：只對「overrides 未明確指定 seed 的節點欄位」補亂數
+          seed（破 ComfyUI 快取）；呼叫端已指定的 seed 一律照用，不覆蓋。
         回傳 prompt_id。
         """
-        workflow = self._apply_overrides(workflow_json, prompt_overrides or {})
+        overrides = prompt_overrides or {}
+        workflow = self._apply_overrides(workflow_json, overrides)
+        if randomize_missing_seed:
+            workflow = self._randomize_seeds(workflow, overrides)
         return await self._submit_with_retry(endpoint, workflow)
+
+    @staticmethod
+    def _randomize_seeds(
+        workflow: Dict[str, Any],
+        overrides: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """只補「overrides 未明確指定」的 seed —— 否則 ComfyUI 認定 workflow 沒變,直接回快取。
+
+        2026-09-14 實測(J-0016 音樂階段空轉 25 分鐘):
+          ComfyUI log 第一次 `Prompt executed in 17.21 seconds`(真的生成),
+          之後每一次都 `Prompt executed in 0.00 seconds` → 回同一個
+          s000_ace_00012.mp3。GPU 使用率 0%、queue 空,但編排器以為還在跑。
+        連帶讓 WebSocket 也失效:prompt 0 秒就「完成」,完成訊息在 ws 連上前就發完了,
+        `_ws_wait` 等滿 self._timeout(600s)才 fallback polling → 每輪白等 10 分鐘。
+
+        H-2（2026-09-14 正規化）：原本無條件蓋所有 seed，會把呼叫端（比測台
+        FR-100 同條件比對、P2 regenerate 存進 meta.seed 供重現）明確指定的 seed
+        一併蓋掉 → meta 不可信、比測台失準。改為「呼叫端有給就照用，只補沒給的」。
+        呼叫端要每次變（音樂候選/功能段/家族）就自己塞亂數 seed 進 overrides（見
+        services/music._seed_overrides），meta 記的即實際送出的值。
+        """
+        import random
+        ov = overrides or {}
+        for node_id, node in workflow.items():
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            ov_fields = (ov.get(node_id) or {}).get("inputs", {})
+            for key, val in list(inputs.items()):
+                # 只動純數值的 seed 欄位;連到其他節點的(list 形式)不能碰;
+                # overrides 已指定該節點該欄位 → 尊重呼叫端,不覆蓋。
+                if key.lower() in ("seed", "noise_seed") and isinstance(val, (int, float)) \
+                        and key not in ov_fields:
+                    inputs[key] = random.randint(0, 2 ** 31 - 1)
+        return workflow
 
     async def wait_for_completion(
         self,

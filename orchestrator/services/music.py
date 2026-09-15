@@ -19,10 +19,12 @@ S-016：run_music_stage（後半）— 素材家族 + 音樂編排 + 音影合�
   - 主旋律段（錨點）重用不限（D-024）；功能段不超過 4 次。
   - v1 段落數少；完整素材家族在 S-023。
 """
+import copy
 import json
 import logging
 import math
 import os
+import random
 import tempfile
 import uuid
 from typing import Optional
@@ -123,7 +125,9 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
     # ── 4. 生候選 + QC ─────────────────────────────────────────
     cand_list: list[tuple[Asset, QcResult]] = []
     for i in range(MUSIC_CANDIDATES):
+        seed = _new_seed()
         overrides = _build_music_overrides(route["workflow_json"], music_prompt, music_dna)
+        _merge_overrides(overrides, _seed_overrides(route["workflow_json"], seed))
         try:
             paths = await comfy.submit_and_fetch(
                 route["endpoint"], route["workflow_json"], overrides, candidates_dir
@@ -147,7 +151,7 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
                 is_winner=False,
                 qc_result_id=qc.id,
                 status="candidate",
-                meta={"role": "candidate", "round": i},
+                meta={"role": "candidate", "round": i, "seed": seed},
             )
             db.add(asset)
             await db.flush()
@@ -385,6 +389,39 @@ def _build_music_overrides(workflow: dict, prompt: str, music_dna: dict | None =
     return overrides
 
 
+def _merge_overrides(base: dict, extra: dict) -> dict:
+    """把 extra 的 inputs 併進 base（同節點合併 inputs 欄位，不整塊覆蓋）。回傳 base。"""
+    for nid, patch in extra.items():
+        dst = base.setdefault(nid, {}).setdefault("inputs", {})
+        dst.update(patch.get("inputs", {}))
+    return base
+
+
+def _seed_overrides(workflow: dict, seed: int) -> dict:
+    """把 seed 塞進 workflow 所有純數值 seed/noise_seed 欄位（ACE 有 TextEncode+KSampler 兩處）。
+
+    2026-09-14（H-2）：ComfyUI 對「完全相同的 workflow」直接回快取（0 秒回同一檔），
+    候選/變奏/延伸會全部一樣。改由呼叫端每次給亂數 seed 從根本破快取，且該 seed
+    寫進 Asset.meta.seed 供重現——原本靠 comfy._randomize_seeds 在送出前蓋 seed，
+    會讓 meta 記的與實際送出的不一致（meta 不可信）。
+    """
+    ov: dict = {}
+    for nid, node in workflow.items():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key, val in inputs.items():
+            if key.lower() in ("seed", "noise_seed") and isinstance(val, (int, float)):
+                ov.setdefault(nid, {"inputs": {}})["inputs"][key] = seed
+    return ov
+
+
+def _new_seed() -> int:
+    return random.randint(0, 2 ** 31 - 1)
+
+
 def _segment_prompt(segment_type: str, music_dna: dict) -> tuple[dict, str]:
     """組出功能段的 DNA 變體與 prompt（進場/收尾/對比段等）。"""
     variation = dict(music_dna)
@@ -418,7 +455,7 @@ async def _gen_functional_segment_qc(
     - workflow 生成本身失敗（例外）不計入 QC 停損，直接視為該輪不合格續生。
     """
     variation, prompt = _segment_prompt(segment_type, music_dna)
-    overrides = _build_music_overrides(route["workflow_json"], prompt, variation)
+    base_overrides = _build_music_overrides(route["workflow_json"], prompt, variation)
     dev_max = float(thresholds.get("deviation_max", 0.10))
 
     # 2026-09-14：功能段用主體的 LUFS 下限衡量是錯的標準。
@@ -439,6 +476,12 @@ async def _gen_functional_segment_qc(
         if not await stoploss.check(job.id, "qc", db):
             raise StoplossExceeded("qc")
 
+        # 每輪重生換 seed：破 ComfyUI 快取（否則重生回同一檔），並記進 meta（H-2）。
+        seed = _new_seed()
+        overrides = _merge_overrides(
+            copy.deepcopy(base_overrides),
+            _seed_overrides(route["workflow_json"], seed),
+        )
         path: Optional[str] = None
         try:
             paths = await comfy.submit_and_fetch(
@@ -469,7 +512,7 @@ async def _gen_functional_segment_qc(
             is_rejected=not ok,
             qc_result_id=qc.id,
             status="candidate" if ok else "archived",
-            meta={"role": segment_type},
+            meta={"role": segment_type, "seed": seed},
         )
         db.add(asset)
         await db.commit()
@@ -488,8 +531,11 @@ async def _gen_family_member(
     route: dict,
     comfy,
     output_dir: str,
-) -> Optional[str]:
-    """生成家族成員（variation / extension）；沿用錨點 bpm/keyscale；失敗回 None。"""
+) -> tuple[Optional[str], int]:
+    """生成家族成員（variation / extension）；沿用錨點 bpm/keyscale。
+
+    回 (path, seed)；失敗回 (None, seed)。每次亂數 seed 破快取並供 meta 重現（H-2）。
+    """
     prefix = {
         "variation": "variation of the main theme, same key and tempo, ",
         "extension": "seamless continuation, same key and tempo, ",
@@ -499,15 +545,17 @@ async def _gen_family_member(
     if parent_bpm:
         variation["tempo_bpm"] = parent_bpm     # 家族同速：override 用錨點 bpm
     prompt = _music_dna_to_prompt(variation)
+    seed = _new_seed()
     overrides = _build_music_overrides(route["workflow_json"], prompt, variation)
+    _merge_overrides(overrides, _seed_overrides(route["workflow_json"], seed))
     try:
         paths = await comfy.submit_and_fetch(
             route["endpoint"], route["workflow_json"], overrides, output_dir
         )
-        return paths[0] if paths else None
+        return (paths[0] if paths else None), seed
     except Exception as e:
         logger.warning("S-021: %s 家族成員生成失敗: %s", kind, e)
-        return None
+        return None, seed
 
 
 async def _select_anchor_by_nurture(
@@ -549,7 +597,7 @@ async def _select_anchor_by_nurture(
 
         members_qc = []
         for kind in ("variation", "extension"):
-            path = await _gen_family_member(kind, music_dna, qc.bpm, route, comfy, output_dir)
+            path, seed = await _gen_family_member(kind, music_dna, qc.bpm, route, comfy, output_dir)
             if path is None:
                 members_qc.append(None)
                 continue
@@ -560,7 +608,7 @@ async def _select_anchor_by_nurture(
             db.add(Asset(
                 id=str(uuid.uuid4()), job_id=job.id, type="music", variant_index=0,
                 path=path, is_winner=False, qc_result_id=mqc.id, status="candidate",
-                meta={"role": kind, "parent": asset.id},
+                meta={"role": kind, "parent": asset.id, "seed": seed},
             ))
             members_qc.append(mqc)
 
