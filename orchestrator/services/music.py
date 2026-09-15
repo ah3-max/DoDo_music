@@ -290,16 +290,35 @@ async def _build_music_dna(dna: DnaScript, db: AsyncSession) -> dict:
     }
 
 
+def _flatten_dna_value(x) -> str:
+    """把 LLM 回的任意結構攤成一段可讀文字。
+
+    2026-09-14：`_build_music_dna` 的 prompt 要「instrumentation（詳細配器）」，
+    模型就回了 [{"instrument": "Warm Electric Piano", "role": "lead"}, ...] 這種 dict 陣列，
+    原本的 `", ".join(i)` 直接炸：sequence item 0: expected str instance, dict found
+    （J-0017 音樂階段實例）。LLM 的輸出結構本來就會漂，這裡一律防禦性攤平。
+    """
+    if isinstance(x, dict):
+        for k in ("instrument", "name", "title", "type", "value"):
+            v = x.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        return " ".join(str(v) for v in x.values() if isinstance(v, (str, int, float)))
+    if isinstance(x, (list, tuple)):
+        return ", ".join(_flatten_dna_value(v) for v in x)
+    return str(x)
+
+
 def _music_dna_to_prompt(music_dna: dict) -> str:
     parts = []
     if m := music_dna.get("mood"):
-        parts.append(m)
+        parts.append(_flatten_dna_value(m))
     if i := music_dna.get("instrumentation"):
-        parts.append(", ".join(i) if isinstance(i, list) else str(i))
+        parts.append(_flatten_dna_value(i))
     if k := music_dna.get("key"):
-        parts.append(f"{k} key")
+        parts.append(f"{_flatten_dna_value(k)} key")
     if b := music_dna.get("tempo_bpm"):
-        parts.append(f"{b} BPM")
+        parts.append(f"{_flatten_dna_value(b)} BPM")
     if not parts:
         parts = ["relaxing background music"]
     return ", ".join(parts)
@@ -402,6 +421,19 @@ async def _gen_functional_segment_qc(
     overrides = _build_music_overrides(route["workflow_json"], prompt, variation)
     dev_max = float(thresholds.get("deviation_max", 0.10))
 
+    # 2026-09-14：功能段用主體的 LUFS 下限衡量是錯的標準。
+    #   intro/outro 的 prompt 是「gentle opening / gentle closing」、
+    #   contrast 更是「sparse breakdown, fewer instruments」——
+    #   設計上就該比主體安靜，實測 J-0023 的 contrast 落在 -26.8 / -27.8 LUFS，
+    #   低於主體門檻 -24 → passed=False → 重生到 qc 停損（失敗 log 裡 dev 只有
+    #   0.04/0.08 其實早就合格，卡的一直是響度）。
+    #   編排階段本來就有響度標準化會把各段拉平，這裡放寬才合理。
+    #   放寬幅度讀 thresholds["segment_lufs_offset"]（system_kv 單一來源，H-5/
+    #   2026-09-14；原寫死 -8.0，違反「門檻不留兩份」）。
+    seg_offset = float(thresholds.get("segment_lufs_offset", -8.0))
+    seg_thresholds = dict(thresholds)
+    seg_thresholds["lufs_min"] = float(thresholds.get("lufs_min", -24.0)) + seg_offset
+
     while True:
         stoploss.tick(job.id, "qc")
         if not await stoploss.check(job.id, "qc", db):
@@ -419,7 +451,7 @@ async def _gen_functional_segment_qc(
         if path is None:
             continue  # 生成失敗 → 續生（受停損上限保護）
 
-        qc_data = await run_audio_qc(path, anchor_bpm=anchor_bpm, thresholds=thresholds)
+        qc_data = await run_audio_qc(path, anchor_bpm=anchor_bpm, thresholds=seg_thresholds)
         qc = QcResult(id=str(uuid.uuid4()), **qc_data)
         db.add(qc)
         await db.flush()

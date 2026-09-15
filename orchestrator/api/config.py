@@ -265,6 +265,9 @@ class QcThresholdsUpdate(BaseModel):
     loop_score_min: float
     img_pass_score: float
     nurture_candidates: int
+    # 09-14 新增門檻（給預設值，舊表單 PUT 不帶時退預設，不崩）
+    clip_ratio_max: float = 0.001        # H-4：削波超標樣本比例上限
+    segment_lufs_offset: float = -8.0    # H-5：功能段 LUFS 下限相對主體偏移
 
 
 @router.get("/qc")
@@ -290,6 +293,14 @@ async def update_qc(body: QcThresholdsUpdate, db: AsyncSession = Depends(get_db)
     if body.img_pass_score < 0 or body.nurture_candidates < 1:
         raise HTTPException(status_code=422, detail={
             "error": "out_of_range", "message": "img_pass_score≥0、nurture_candidates≥1"
+        })
+    if not (0.0 < body.clip_ratio_max < 0.1):
+        raise HTTPException(status_code=422, detail={
+            "error": "out_of_range", "message": "clip_ratio_max 需 0~0.1（開區間）"
+        })
+    if not (-20.0 <= body.segment_lufs_offset <= 0.0):
+        raise HTTPException(status_code=422, detail={
+            "error": "out_of_range", "message": "segment_lufs_offset 需 -20~0"
         })
     from orchestrator.system_kv import set_json
     await set_json(db, "qc_thresholds", body.dict())

@@ -1071,7 +1071,8 @@ async function renderQcThresholds(){
   const fields=[
     ['lufs_min','LUFS 下限',-60,0,0.5],['lufs_max','LUFS 上限',-60,0,0.5],
     ['deviation_max','BPM 偏離上限',0,1,0.01],['loop_score_min','可循環性下限',0,1,0.01],
-    ['img_pass_score','評審達標分',0,10,0.1],['nurture_candidates','育成入圍數',1,5,1]];
+    ['img_pass_score','評審達標分',0,10,0.1],['nurture_candidates','育成入圍數',1,5,1],
+    ['clip_ratio_max','削波比例上限',0.0001,0.099,0.0001],['segment_lufs_offset','功能段響度偏移',-20,0,0.5]];
   const host=$('#view-stoploss');
   const card=document.createElement('div'); card.className='card'; card.id='qc-card';
   card.innerHTML=`<p class="card-h">自動判定門檻（QC）</p>

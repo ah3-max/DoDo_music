@@ -18,6 +18,11 @@ DEFAULT_GATES = {"dna": "off", "img": "off", "music": "off", "upload": "manual"}
 #   loop_score_min        ：可循環性下限（0~1；D6，P3 選錨點用）
 #   img_pass_score        ：評審整批達標的最高分下限（P2）
 #   nurture_candidates    ：育成入圍候選數（P3）
+#   clip_ratio_max        ：削波判準——超標樣本（|amp|>0.99）比例上限；ACE-Step mp3
+#                           解碼 inter-sample peak 微超 1.0 屬正常，單點超標不算削波
+#                           （H-4/2026-09-14；原寫死 0.001，改進門檻表單一來源）
+#   segment_lufs_offset   ：功能段（intro/outro/contrast）LUFS 下限相對主體的偏移；
+#                           這些段設計上就較安靜，用主體下限判必死（H-5/2026-09-14）
 DEFAULT_QC_THRESHOLDS = {
     "lufs_min": -24.0,
     "lufs_max": -9.0,
@@ -25,6 +30,8 @@ DEFAULT_QC_THRESHOLDS = {
     "loop_score_min": 0.70,
     "img_pass_score": 6.0,
     "nurture_candidates": 2,
+    "clip_ratio_max": 0.001,
+    "segment_lufs_offset": -8.0,
 }
 
 

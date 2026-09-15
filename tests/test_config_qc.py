@@ -48,3 +48,42 @@ async def test_put_qc_valid_roundtrips_payload():
     r = await update_qc(QcThresholdsUpdate(**_VALID), db)
     assert r["data"]["lufs_min"] == -24.0
     assert r["data"]["nurture_candidates"] == 2
+
+
+# H-4/H-5（2026-09-14）：新增 clip_ratio_max / segment_lufs_offset 門檻與驗證。
+
+def test_new_thresholds_have_defaults_and_get_returns_them():
+    # 舊 payload 不帶新鍵仍可建（給預設），且預設值進 DEFAULT_QC_THRESHOLDS。
+    body = QcThresholdsUpdate(**_VALID)
+    assert body.clip_ratio_max == 0.001
+    assert body.segment_lufs_offset == -8.0
+    assert DEFAULT_QC_THRESHOLDS["clip_ratio_max"] == 0.001
+    assert DEFAULT_QC_THRESHOLDS["segment_lufs_offset"] == -8.0
+
+
+@pytest.mark.asyncio
+async def test_put_qc_rejects_bad_clip_ratio():
+    for bad in (0.0, 0.1, 0.5, -0.01):
+        body = QcThresholdsUpdate(**{**_VALID, "clip_ratio_max": bad})
+        with pytest.raises(HTTPException) as ei:
+            await update_qc(body, _db_kv_none())
+        assert ei.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_put_qc_rejects_bad_segment_offset():
+    for bad in (-20.5, 0.5, 1.0):
+        body = QcThresholdsUpdate(**{**_VALID, "segment_lufs_offset": bad})
+        with pytest.raises(HTTPException) as ei:
+            await update_qc(body, _db_kv_none())
+        assert ei.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_put_qc_accepts_new_thresholds():
+    db = _db_kv_none()
+    r = await update_qc(
+        QcThresholdsUpdate(**{**_VALID, "clip_ratio_max": 0.005,
+                              "segment_lufs_offset": -6.0}), db)
+    assert r["data"]["clip_ratio_max"] == 0.005
+    assert r["data"]["segment_lufs_offset"] == -6.0

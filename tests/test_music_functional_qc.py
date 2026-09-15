@@ -96,3 +96,44 @@ async def test_functional_segment_pass_returns_path(monkeypatch):
     assert len(seg_assets) == 1
     assert seg_assets[0].is_rejected is False
     assert seg_assets[0].meta["role"] == "outro"
+
+
+# ── H-5（2026-09-14）：功能段 LUFS 下限 = lufs_min + segment_lufs_offset ──────
+# 功能段（intro/outro/contrast）設計上較安靜，用主體下限判必死；offset 讀門檻表。
+
+def _qc_by_lufs(seg_lufs: float):
+    """回一個依「呼叫端傳入 thresholds.lufs_min」判定的 qc mock：
+    lufs=seg_lufs，passed = (lufs_min <= seg_lufs <= lufs_max)。用來驗 offset 是否套用。"""
+    async def _qc(path, anchor_bpm=None, thresholds=None):
+        th = thresholds or {}
+        lo = th.get("lufs_min", -24.0)
+        hi = th.get("lufs_max", -9.0)
+        passed = lo <= seg_lufs <= hi
+        return {"key": "C", "bpm": 72.0, "lufs": seg_lufs, "clipping": False,
+                "silence": False, "loop_score": 0.9,
+                "deviation_from_anchor": 0.02, "passed": passed}
+    return _qc
+
+
+@pytest.mark.asyncio
+async def test_segment_offset_zero_rejects_quiet_segment(monkeypatch):
+    """offset=0 → seg lufs_min=-24 → -26 LUFS 段永遠不合格 → 停損。"""
+    monkeypatch.setattr(M, "run_audio_qc", _qc_by_lufs(-26.0))
+    th = {**TH, "segment_lufs_offset": 0.0}
+    with pytest.raises(StoplossExceeded):
+        await M._gen_functional_segment_qc(
+            "contrast", _DNA, _ROUTE, _FakeComfy(), "/tmp/proj",
+            72.0, th, _Job(), _FakeDB(), _FakeStoploss(max_iter=3),
+        )
+
+
+@pytest.mark.asyncio
+async def test_segment_offset_default_accepts_quiet_segment(monkeypatch):
+    """offset=-8 → seg lufs_min=-32 → 同一 -26 LUFS 段合格 → 回路徑。"""
+    monkeypatch.setattr(M, "run_audio_qc", _qc_by_lufs(-26.0))
+    th = {**TH, "segment_lufs_offset": -8.0}
+    path = await M._gen_functional_segment_qc(
+        "contrast", _DNA, _ROUTE, _FakeComfy(), "/tmp/proj",
+        72.0, th, _Job(), _FakeDB(), _FakeStoploss(max_iter=5),
+    )
+    assert path == "/tmp/seg_1.wav"
