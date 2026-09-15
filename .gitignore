@@ -12,6 +12,11 @@ __pycache__/
 # Storage — media files only; structure & library config are tracked
 storage/projects/
 storage/_archive/
+storage/_backup/
+storage/_s000_test/
+
+# Local backup / scratch files
+*.bak-*
 
 # Claude Code local session files
 .claude/
