@@ -305,3 +305,28 @@ async def update_qc(body: QcThresholdsUpdate, db: AsyncSession = Depends(get_db)
     from orchestrator.system_kv import set_json
     await set_json(db, "qc_thresholds", body.dict())
     return {"data": body.dict()}
+
+
+# ── /llm  (H-3/2026-09-14：LLM 選項，單一來源 system_kv 'llm_options') ─────────
+# 目前唯一選項：純文字呼叫是否對 LM Studio 關思考（reasoning_effort:"none"）。
+# 思考模型對結構化 JSON 會吃 max_tokens 導致截斷（J-0013）；預設關、可覆寫。
+
+DEFAULT_LLM_OPTIONS = {"disable_reasoning_for_text": True}
+
+
+class LlmOptionsUpdate(BaseModel):
+    disable_reasoning_for_text: bool = True
+
+
+@router.get("/llm")
+async def get_llm(db: AsyncSession = Depends(get_db)):
+    from orchestrator.system_kv import get_json
+    stored = await get_json(db, "llm_options", {}) or {}
+    return {"data": {**DEFAULT_LLM_OPTIONS, **stored}}
+
+
+@router.put("/llm")
+async def update_llm(body: LlmOptionsUpdate, db: AsyncSession = Depends(get_db)):
+    from orchestrator.system_kv import set_json
+    await set_json(db, "llm_options", body.dict())
+    return {"data": body.dict()}

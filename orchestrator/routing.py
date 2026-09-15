@@ -26,11 +26,13 @@ class RoutingError(Exception):
 
 async def resolve_role(role: str, db: AsyncSession) -> Dict[str, Any]:
     """
-    查角色登錄表，回傳 { endpoint, api_key, model }。
+    查角色登錄表，回傳 { endpoint, api_key, model, name }。
     找不到時拋 RoutingError。
+
+    name 為供應商名稱（H-3：llm client 用來判斷是否為 LM Studio→純文字關思考）。
     """
     stmt = (
-        select(Provider.endpoint, Provider.api_key, ModelRole.model)
+        select(Provider.endpoint, Provider.api_key, Provider.name, ModelRole.model)
         .join(Provider, ModelRole.provider_id == Provider.id)
         .where(ModelRole.role == role, ModelRole.is_active.is_(True),
                Provider.is_active.is_(True))
@@ -40,13 +42,14 @@ async def resolve_role(role: str, db: AsyncSession) -> Dict[str, Any]:
     row = result.fetchone()
     if not row:
         raise RoutingError(f"No active provider found for role: {role!r}")
-    return {"endpoint": row.endpoint, "api_key": row.api_key, "model": row.model}
+    return {"endpoint": row.endpoint, "api_key": row.api_key,
+            "model": row.model, "name": row.name}
 
 
 async def resolve_local_provider(db: AsyncSession) -> Optional[Dict[str, Any]]:
     """找第一個無金鑰（本地）且 active 的供應商，供線上失敗時退回（D-006）；找不到回 None。"""
     stmt = (
-        select(Provider.endpoint, Provider.models)
+        select(Provider.endpoint, Provider.models, Provider.name)
         .where(Provider.api_key.is_(None), Provider.is_active.is_(True))
         .limit(1)
     )
@@ -55,7 +58,7 @@ async def resolve_local_provider(db: AsyncSession) -> Optional[Dict[str, Any]]:
     if not row:
         return None
     model = row.models[0] if row.models else "default"
-    return {"endpoint": row.endpoint, "api_key": None, "model": model}
+    return {"endpoint": row.endpoint, "api_key": None, "model": model, "name": row.name}
 
 
 async def resolve_route(

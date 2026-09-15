@@ -63,6 +63,7 @@ class LLMClient:
         """
         provider_info = await self._resolve_role(role, db)
         system_prompt = self._load_system_prompt(role)
+        disable_reasoning = await self._reasoning_disabled(db)
 
         full_messages = [{"role": "system", "content": system_prompt}]
         full_messages.extend(messages)
@@ -71,14 +72,32 @@ class LLMClient:
             full_messages = self._inject_images(full_messages, images)
 
         try:
-            return await self._call(provider_info, full_messages, temperature, max_tokens)
+            return await self._call(provider_info, full_messages, temperature,
+                                    max_tokens, disable_reasoning)
         except LLMError as e:
             if self._fallback_to_local and provider_info.get("api_key"):
                 logger.warning("Online LLM failed (%s), falling back to local", e)
                 local_info = await self._local_fallback(db)
                 if local_info:
-                    return await self._call(local_info, full_messages, temperature, max_tokens)
+                    return await self._call(local_info, full_messages, temperature,
+                                            max_tokens, disable_reasoning)
             raise
+
+    @staticmethod
+    async def _reasoning_disabled(db) -> bool:
+        """讀 system_kv 'llm_options'.disable_reasoning_for_text（預設 True）。
+
+        H-3：LM Studio 思考模型對純文字（結構化 JSON）會吃掉 max_tokens 導致截斷；
+        預設關閉思考，可由 /api/config/llm 覆寫。無 db → 用預設。
+        """
+        if db is None:
+            return True
+        try:
+            from orchestrator.system_kv import get_json
+            opts = await get_json(db, "llm_options", {}) or {}
+            return bool(opts.get("disable_reasoning_for_text", True))
+        except Exception:
+            return True
 
     # ------------------------------------------------------------------
     # Internal
@@ -96,12 +115,13 @@ class LLMClient:
             except Exception as e:
                 logger.warning("DB 角色查詢失敗 (%s)，改用環境變數預設", e)
 
-        # 退回環境變數
+        # 退回環境變數（env 端點就是 LM Studio → name 標 lmstudio，供 H-3 判斷關思考）
         from orchestrator.config import settings
         return {
             "endpoint": settings.lmstudio_endpoint,
             "api_key": None,
             "model": "default",
+            "name": "lmstudio",
         }
 
     async def _local_fallback(self, db) -> Optional[Dict[str, Any]]:
@@ -116,7 +136,8 @@ class LLMClient:
                 logger.warning("本地供應商查詢失敗 (%s)，改用環境變數預設", e)
 
         from orchestrator.config import settings
-        return {"endpoint": settings.lmstudio_endpoint, "api_key": None, "model": "default"}
+        return {"endpoint": settings.lmstudio_endpoint, "api_key": None,
+                "model": "default", "name": "lmstudio"}
 
     def _load_system_prompt(self, role: str) -> str:
         if role in self._system_prompt_cache:
@@ -146,6 +167,7 @@ class LLMClient:
         messages: List[Dict],
         temperature: float,
         max_tokens: int,
+        disable_reasoning: bool = True,
     ) -> str:
         endpoint = provider_info["endpoint"].rstrip("/")
         model = provider_info["model"]
@@ -161,6 +183,27 @@ class LLMClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        # 2026-09-14(H-3):R770 的 qwen3.8-27b 在 LM Studio 預設 reasoning=on,
+        # 2048 max_tokens 會被推理吃掉大半 → 回傳的 JSON 在 958 字元處截斷、
+        # parse_llm_json 失敗(J-0013 DNA 階段實例:raw 開頭是合法的 {"key":"C major"...但沒結尾)。
+        # 這裡的角色(趨勢分析師/製作人/文案)產的都是結構化 JSON,不需要思考鏈;
+        # 實測關思考快約 9 倍(1.3s vs 12.3s)且輸出完整。
+        # LM Studio 唯一有效的關閉開關是 reasoning_effort:"none"
+        # (/no_think 無效、"off" 是非法值;合法值 none/minimal/low/medium/high/xhigh)。
+        # ⚠️ 只對「純文字」呼叫關思考。評審角色帶 images(vision),關掉思考會回空字串
+        #    (2026-09-14 J-0014 實例:len=0 → 「評審回傳非 JSON」→ fail-closed 重生 → selection 停損)。
+        # 判斷供應商改讀 provider name 含 'lmstudio'(移除原本的 :1234 端點猜測);
+        # 是否關思考由 system_kv llm_options.disable_reasoning_for_text 控制(disable_reasoning)。
+        _is_lmstudio = "lmstudio" in (provider_info.get("name") or "").lower()
+        _has_image = any(
+            isinstance(m.get("content"), list)
+            and any(isinstance(part, dict) and part.get("type") in ("image_url", "image")
+                    for part in m["content"])
+            for m in messages
+        )
+        if disable_reasoning and _is_lmstudio and not _has_image:
+            payload["reasoning_effort"] = "none"
+
 
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
