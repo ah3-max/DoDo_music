@@ -1,0 +1,4 @@
+# 暫時 override：主機未裝 nvidia-container-toolkit，拿掉 GPU 預留才能起容器（僅驗證用）
+services:
+  orchestrator:
+    deploy: !reset null
