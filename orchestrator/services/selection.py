@@ -35,7 +35,7 @@ _FALLBACK_KEYWORDS: list[str] = [
 
 
 async def _load_keywords(db: AsyncSession) -> list[str]:
-    """讀取趨勢關鍵字；找不到設定則用 fallback。"""
+    """讀取全域趨勢關鍵字；找不到設定則用 fallback。"""
     from orchestrator.system_kv import get_json
     try:
         kws = await get_json(db, "trend_keywords", None)
@@ -46,14 +46,33 @@ async def _load_keywords(db: AsyncSession) -> list[str]:
     return _FALLBACK_KEYWORDS
 
 
+async def _resolve_keywords(job: VideoJob, db: AsyncSession) -> tuple[list[str], bool]:
+    """回 (keywords, is_own)：優先用這支 job 自帶的 `gate_state['_keywords']`，
+    否則退回全域 system_kv（H-7）。
+
+    原本只有全域一份，連續建多支時會互相覆蓋 —— 實例：先設「咖啡廳讀書」建 J-0029、
+    再設「夜歸爵士」建 J-0030，結果 J-0029 的選材在覆蓋之後才跑，拿到爵士的主題
+    （DNA 出現 late night / double bass / brushed drums）。用既有 gate_state(JSONB)
+    夾帶，不動 DB schema —— 比照 _stoploss 的做法。
+    """
+    own = [k for k in ((getattr(job, "gate_state", None) or {}).get("_keywords") or [])
+           if isinstance(k, str) and k.strip()]
+    if own:
+        return own, True
+    return await _load_keywords(db), False
+
+
 async def run_selection_stage(job: VideoJob, db: AsyncSession) -> bool:
     """
     Stage 0：趨勢分析 → 建 DnaScript row（source_analysis）
 
     失敗時回 False（讓狀態機標 error）。
     """
-    keywords = await _load_keywords(db)
+    # keywords 優先取這支 job 自帶的，退回全域 system_kv（H-7，見 _resolve_keywords）。
+    keywords, is_own = await _resolve_keywords(job, db)
     keyword_text = "\n".join(f"- {kw}" for kw in keywords)
+    logger.info("S-012: job=%s 用 %s keywords (%d 個)",
+                job.id, "自帶" if is_own else "全域", len(keywords))
 
     messages = [{
         "role": "user",

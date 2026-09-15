@@ -115,6 +115,7 @@ async def test_video_stage_assembles_with_only_endpoint_fades(db, tmp_path, monk
     ffmpeg_calls = []
     install_service_fakes(monkeypatch, "orchestrator.services.video",
                           comfy=FakeComfy(), llm=FakeLLM(), ffmpeg_calls=ffmpeg_calls)
+    monkeypatch.setattr(V, "VIDEO_MODE", "wan")   # 本測驗 img2video 路徑（D-043 預設已改 static）
     monkeypatch.setattr(V, "_check_frame_similarity", lambda _p: _coro(0.95))
 
     assert await V.run_video_stage(job, db) is True
@@ -143,9 +144,42 @@ async def test_video_stage_rejects_low_frame_similarity(db, tmp_path, monkeypatc
 
     install_service_fakes(monkeypatch, "orchestrator.services.video",
                           comfy=FakeComfy(), llm=FakeLLM())
+    monkeypatch.setattr(V, "VIDEO_MODE", "wan")   # static 模式相似度恆 1.0，本測需 wan 路徑
     monkeypatch.setattr(V, "_check_frame_similarity", lambda _p: _coro(0.10))  # < 0.80
 
     assert await V.run_video_stage(job, db) is False
+
+
+@pytest.mark.asyncio
+async def test_video_stage_static_skips_comfy(db, tmp_path, monkeypatch):
+    """D-043：static 模式不叫 ComfyUI（upload_image 不被呼叫）、相似度恆過、仍組出成片。"""
+    job = await _setup(db, tmp_path, stage=3)
+    img_path = write_noise_png(str(tmp_path / "proj" / "candidates" / "winner.png"))
+    db.add(Asset(id=uid(), job_id=job.id, type="image", variant_index=0,
+                 path=img_path, is_winner=True, status="selected"))
+    await db.commit()
+
+    class _GuardComfy(FakeComfy):
+        async def upload_image(self, endpoint, file_path):
+            raise AssertionError("static 模式不應呼叫 ComfyUI upload_image")
+
+        async def submit_and_fetch(self, *a, **k):
+            raise AssertionError("static 模式不應呼叫 ComfyUI submit_and_fetch")
+
+    ffmpeg_calls = []
+    install_service_fakes(monkeypatch, "orchestrator.services.video",
+                          comfy=_GuardComfy(), llm=FakeLLM(), ffmpeg_calls=ffmpeg_calls)
+    monkeypatch.setattr(V, "VIDEO_MODE", "static")
+    # 不 monkeypatch _check_frame_similarity：static 分支應直接用 1.0，不會呼叫它。
+
+    assert await V.run_video_stage(job, db) is True
+
+    vids = (await db.execute(select(Asset).where(
+        Asset.job_id == job.id, Asset.type == "video", Asset.is_winner.is_(True),
+    ))).scalars().all()
+    assert len(vids) == 1
+    # _make_static_clip 有下 -loop 1 的 ffmpeg 指令
+    assert any("-loop" in a and "1" in a for a in ffmpeg_calls)
 
 
 # ──────────────────────────────────────────────────────────────────────────

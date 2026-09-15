@@ -34,6 +34,13 @@ GATE_KEYS = ["dna", "img", "music", "upload"]
 # gate → 觸發該 gate 的 completed_stage（reject 時退回重跑）
 GATE_STAGE = {"dna": 1, "img": 2, "music": 4, "upload": 6}
 
+KEYWORDS_CAP = 30    # 每任務自帶關鍵字上限（H-7）
+
+
+def _clean_keywords(raw: Optional[List[str]], cap: int = KEYWORDS_CAP) -> list[str]:
+    """清理自帶關鍵字：去空白、濾非字串/空字串、上限截斷（H-7）。"""
+    return [k.strip() for k in (raw or []) if isinstance(k, str) and k.strip()][:cap]
+
 
 # ── Pydantic schemas ──────────────────────────────────────────────────────────
 
@@ -43,6 +50,7 @@ class JobCreate(BaseModel):
     # None → 依模型能力自動建議（FR-009/P5；D-040 例外：跨 §4.4「JobCreate 只 B 軌改」，
     # 已於接手說明 §4.4 表格註記並通知 B 軌，衝突面僅此欄）
     length_target_min: Optional[int] = None
+    keywords: Optional[List[str]] = None    # 2026-09-14：這支自己的趨勢關鍵字（避免全域覆蓋）
 
 
 class JobPatch(BaseModel):
@@ -152,6 +160,8 @@ async def create_job(body: JobCreate, db: AsyncSession = Depends(get_db)):
     from zoneinfo import ZoneInfo
     from orchestrator.config import settings
     today = _dt.now(ZoneInfo(settings.timezone)).strftime("%Y-%m-%d")
+    # 把這支的 keywords 夾在 gate_state（selection 階段優先讀它，H-7）
+    _own_kw = _clean_keywords(body.keywords)
     genre_slug = "bgm"
     project_dir = await mgr.make_project_dir(library, today, genre_slug, job_id)
 
@@ -171,7 +181,7 @@ async def create_job(body: JobCreate, db: AsyncSession = Depends(get_db)):
         priority=max_prio + 1,
         library_id=library.id,
         project_dir=project_dir,
-        gate_state={},
+        gate_state=({"_keywords": _own_kw} if _own_kw else {}),
     )
     db.add(job)
     await db.commit()

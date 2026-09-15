@@ -6,6 +6,11 @@ services:
       - "${PORT:-3500}:3500"
     env_file:
       - .env
+    environment:
+      # 影片底片模式（D-043）：預設靜態圖 clip；動態 i2v 設 BGM_VIDEO_MODE=wan。
+      # 顯式列出，換機器不靠程式預設默默改變（.env 未給時退這裡的預設）。
+      BGM_VIDEO_MODE: ${BGM_VIDEO_MODE:-static}
+      BGM_STATIC_CLIP_SECS: ${BGM_STATIC_CLIP_SECS:-6}
     depends_on:
       db:
         condition: service_healthy

@@ -255,6 +255,42 @@ async def update_retention(body: List[RetentionUpdate], db: AsyncSession = Depen
     return {"data": "ok"}
 
 
+# ── /keywords  (2026-09-14：趨勢關鍵字，單一來源 system_kv 'trend_keywords') ────
+# 選材階段（services/selection.run_selection_stage）拿這份清單餵 LLM 分析趨勢 →
+# 決定當天的曲風 DNA。原本只有 fallback 的 5 個泛用詞，也沒有讀寫端點。
+# 順元要「每天固定產出、曲風輪替（讀書／睡眠／貓狗獨處／雨聲／鋼琴…）」，
+# 由 Wealth8（mini）在每天建案前寫入當天主題 —— mini 不能 ssh 這台，所以開這支 API。
+
+class KeywordsUpdate(BaseModel):
+    keywords: List[str]
+
+
+@router.get("/keywords")
+async def get_keywords(db: AsyncSession = Depends(get_db)):
+    from orchestrator.system_kv import get_json
+    from orchestrator.services.selection import _FALLBACK_KEYWORDS
+    kws = await get_json(db, "trend_keywords", None)
+    return {"data": {"keywords": kws or _FALLBACK_KEYWORDS,
+                     "source": "system_kv" if kws else "fallback"}}
+
+
+@router.put("/keywords")
+async def update_keywords(body: KeywordsUpdate, db: AsyncSession = Depends(get_db)):
+    kws = [k.strip() for k in body.keywords if isinstance(k, str) and k.strip()]
+    if not kws:
+        raise HTTPException(status_code=422, detail={
+            "error": "empty", "message": "keywords 不可為空"
+        })
+    if len(kws) > 30:
+        raise HTTPException(status_code=422, detail={
+            "error": "too_many", "message": "keywords 最多 30 個"
+        })
+    from orchestrator.system_kv import set_json
+    await set_json(db, "trend_keywords", kws)
+    await db.commit()
+    return {"data": {"keywords": kws, "count": len(kws)}}
+
+
 # ── /qc  (P1/S-022：自動判定門檻，單一來源 system_kv 'qc_thresholds') ──────────
 # gate 與 QC 迴圈的數值門檻都讀這份；前端「自動判定門檻」表單（P6）讀寫此端點。
 

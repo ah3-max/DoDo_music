@@ -78,6 +78,7 @@ TIMEZONE=            # 選填，預設 Asia/Taipei；排程與時段窗的本地
 - ComfyUI 原生部署：獨立 Python 3.12 venv + systemd + `--listen 0.0.0.0`，勿用系統 Python 3.14（D-036）
 - 時段窗/排程一律用設定時區（`TIMEZONE`，預設 Asia/Taipei）的本地時間判定，非 UTC（D-037）
 - 任務狀態 `job_status` 語意以設計手冊 §6.1 狀態表為準：主迴圈只撈 `queue`、gate 待審批用 `awaiting`、Dashboard 列表與排程迴圈同序（priority 小=先）（D-038）
+- 影片底片預設靜態圖 clip（`BGM_VIDEO_MODE=static`，不叫 ComfyUI、省 GPU），動態 i2v 為可選（`=wan`）；static 首尾幀相似度恆過（D-043）
 
 ## 開發紀律（本專案特有）
 - **目標不只是「能跑」**：每個決定都要從「可維護、可承受邏輯壓力」角度出發，而非只求跑通。
@@ -98,7 +99,7 @@ TIMEZONE=            # 選填，預設 Asia/Taipei；排程與時段窗的本地
 - **狀態語意**：「暫停/等待人工」一律不可用 `status=queue`（主迴圈只撈 queue，會被立刻撈回續跑、繞過 gate）；gate 待審批用 `awaiting`、approve/reject 設回 `queue`（D-038，見 docs 修補方案 F2）
 - **「待上傳」唯一語意＝`status==ready`**；操作者按「上傳完成」即轉終態 `uploaded`（D-041：記 `uploaded_at` 同時 `ready→uploaded`）。主迴圈不撈、advance 跳過、不計佇列深度；retention 仍靠 `uploaded_at` 計時。勿在查詢層補 `uploaded_at IS NULL` 過濾（狀態轉移已根治，補過濾＝第二份漂移源）
 - 新增 PG enum 值又要在 migration 內用它（如回填）：加值那支必包 `op.get_context().autocommit_block()`——alembic 預設整個 `upgrade head` 同一交易，僅拆兩個 migration 不夠，否則 `UnsafeNewEnumValueUsageError`（見 0003/0004、0010 + dev-log 2026-06-19 uploaded §5）
-- **停損計數持久化**（階段三）：計數存 `video_job.gate_state["_stoploss"]`（JSONB，重指派才 dirty），`advance_job` 推進前 `hydrate`、狀態轉移前 `snapshot`；容器重啟不歸零。`gate_state` 內 `_stoploss` 為保留鍵，前端只迭代 `GATE_KEYS`，勿把它當 gate 顯示
+- **停損計數持久化**（階段三）：計數存 `video_job.gate_state["_stoploss"]`（JSONB，重指派才 dirty），`advance_job` 推進前 `hydrate`、狀態轉移前 `snapshot`；容器重啟不歸零。`gate_state` 內 **`_` 前綴為保留鍵（`_stoploss`、`_keywords`），非 gate**；前端只迭代 `GATE_KEYS`，勿把它們當 gate 顯示（H-7 每任務自帶關鍵字存 `_keywords`）
 - **dna gate 已有停損**（階段三，enum 值 `dna`，migration 0010）：dna auto reject 也受次數/時間上限，不再無限退回；`GATE_LOOP={"img":"selection","music":"qc","dna":"dna"}`
 - **部署順序**：節點 seed（`_seed_comfy_nodes`，`main.py`）在啟動 lifespan 跑且需 `comfy_node` 表已存在。務必「**先 `alembic upgrade head` 再 `docker compose up -d`**」，或「`up -d` + migrate 後**再 `docker compose restart orchestrator`** 一次」；否則表未建時 seed 撲空（`UndefinedTableError` 被 lifespan 的 try/except 吞成 warning）→ 生成節點列留空（見 docs 2026-06-24 缺口清單 Bug A）
 - 排程/時段窗用 `TIMEZONE` 本地時間，非 UTC：用 `datetime.now(timezone.utc)`／`CronTrigger(timezone=...)` 時務必換算回本地（D-037，見 docs 修補方案 F1）

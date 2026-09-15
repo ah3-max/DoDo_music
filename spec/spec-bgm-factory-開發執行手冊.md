@@ -550,6 +550,7 @@ bgm-factory/
 #### S-033：趨勢爬取強化
 **對應：** FR-020/R-002 **依賴：** S-012
 **要做的事：** 加官方 Data API 或半人工清單備援，控制頻率。 **驗收：** 爬取來源可切換且穩定。 **工時：** 10 hrs
+> **部分已做（2026-09-14，H-7）**：半人工清單備援已落地——`GET/PUT /api/config/keywords`（全域 `system_kv.trend_keywords`）＋每任務自帶 `JobCreate.keywords`（存 `gate_state['_keywords']`，選材優先）。官方 Data API 爬取與頻率控制仍待做。
 
 #### S-034：Phase 2 介面預留（不實作）
 **對應：** FR-041/056/062（☆） **依賴：** -

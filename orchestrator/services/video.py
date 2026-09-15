@@ -184,32 +184,39 @@ async def run_video_stage(job: VideoJob, db: AsyncSession) -> bool:
         logger.error("S-014: routing error for job %s: %s", job.id, e)
         return False
 
-    # 上傳冠軍圖到 ComfyUI
     comfy = get_comfy_client()
     selected_dir = os.path.join(job.project_dir, "selected")
     os.makedirs(selected_dir, exist_ok=True)
 
-    try:
-        uploaded_name = await comfy.upload_image(route["endpoint"], winner_img.path)
-    except Exception as e:
-        logger.error("S-014: upload image failed for job %s: %s", job.id, e)
-        return False
+    if VIDEO_MODE == "static":
+        # 靜態底片：不叫 ComfyUI，直接把冠軍圖做成短 clip（見上方 VIDEO_MODE 註解）
+        clip_path = os.path.join(selected_dir, "static_clip.mp4")
+        if not await _make_static_clip(winner_img.path, clip_path):
+            logger.error("S-014: static clip 生成失敗 job=%s", job.id)
+            return False
+        logger.info("S-014: 靜態底片 job=%s img=%s", job.id, os.path.basename(winner_img.path))
+    else:
+        try:
+            uploaded_name = await comfy.upload_image(route["endpoint"], winner_img.path)
+        except Exception as e:
+            logger.error("S-014: upload image failed for job %s: %s", job.id, e)
+            return False
 
-    overrides = _build_img2video_overrides(route["workflow_json"], uploaded_name)
+        overrides = _build_img2video_overrides(route["workflow_json"], uploaded_name)
 
-    try:
-        clip_paths = await comfy.submit_and_fetch(
-            route["endpoint"], route["workflow_json"], overrides, selected_dir
-        )
-    except Exception as e:
-        logger.error("S-014: img2video generation failed for job %s: %s", job.id, e)
-        return False
+        try:
+            clip_paths = await comfy.submit_and_fetch(
+                route["endpoint"], route["workflow_json"], overrides, selected_dir
+            )
+        except Exception as e:
+            logger.error("S-014: img2video generation failed for job %s: %s", job.id, e)
+            return False
 
-    if not clip_paths:
-        logger.error("S-014: no video output for job %s", job.id)
-        return False
+        if not clip_paths:
+            logger.error("S-014: no video output for job %s", job.id)
+            return False
 
-    clip_path = clip_paths[0]
+        clip_path = clip_paths[0]
 
     # 存原始循環 clip（meta.role='clip'）供字卡重組（P6 rebuild_with_captions）復用，不重生
     db.add(Asset(
@@ -219,8 +226,8 @@ async def run_video_stage(job: VideoJob, db: AsyncSession) -> bool:
     ))
     await db.commit()
 
-    # 首尾幀相似度檢查
-    similarity = await _check_frame_similarity(clip_path)
+    # 首尾幀相似度檢查（靜態底片首尾必然相同，跳過）
+    similarity = 1.0 if VIDEO_MODE == "static" else await _check_frame_similarity(clip_path)
     if similarity < SIMILARITY_THRESHOLD:
         logger.error(
             "S-014: frame similarity %.3f < %.3f for job %s — clip not usable",
@@ -573,6 +580,35 @@ def _make_caption_png(text: str, width: int, height: int) -> Optional[bytes]:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+# 2026-09-14 順元：「畫面用照片固定就好，小動畫看起來有點怪」。
+#   BGM 長影片在 YouTube 上本來就以靜態圖為主流；改靜態還順帶省掉
+#   Wan 2.2 的 ~5 分鐘生成與 90G GPU 峰值（實測 J-0016 圖生影片階段 GPU 90,338 MiB）。
+#   作法：把冠軍圖轉成一段短 clip，後面 _assemble_video 的循環／字卡／淡化邏輯完全沿用。
+#   要改回動態：設環境變數 BGM_VIDEO_MODE=wan。
+VIDEO_MODE = os.environ.get("BGM_VIDEO_MODE", "static").strip().lower()
+STATIC_CLIP_SECS = int(os.environ.get("BGM_STATIC_CLIP_SECS", "6"))
+
+
+async def _make_static_clip(image_path: str, out_path: str,
+                            secs: int = STATIC_CLIP_SECS) -> bool:
+    """把一張圖做成 secs 秒的靜態 clip（H.264 對靜態畫面壓縮率極高，檔案很小）。
+
+    尺寸補成偶數（libx264 的 yuv420p 要求寬高可被 2 整除，qwen_image 的輸出未必是）。
+    """
+    # run_ffmpeg 回 (returncode, stderr)，而且自己會加 -y -hide_banner
+    rc, err = await run_ffmpeg(
+        "-loop", "1", "-i", image_path,
+        "-t", str(secs), "-r", "30",
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-pix_fmt", "yuv420p", out_path,
+    )
+    if rc != 0:
+        logger.error("S-014 static clip failed: %s", (err or "")[:200])
+        return False
+    return True
 
 
 async def _assemble_video(
