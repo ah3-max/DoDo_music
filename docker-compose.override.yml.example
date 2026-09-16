@@ -1,0 +1,27 @@
+# GPU 預留 override（E-2/D-031 · Q3 拍板：GPU 預留改可選）
+#
+# 用途：讓 orchestrator 容器看得到宿主 GPU —— hardware.py 的 nvidia-smi 取樣才生效，
+#       Dashboard 的宿主 GPU 卡（util/VRAM/溫度）與趨勢 GPU K 線才會點亮（Bug C/D-026）。
+#       主流程的重型生成走外部 ComfyUI（原生部署，非本容器），本 override 只影響監控。
+#
+# 啟用：
+#   cp docker-compose.override.yml.example docker-compose.override.yml
+#   docker compose up -d          # compose 會自動合併 docker-compose.override.yml
+#
+# 前置（宿主）：
+#   裝 nvidia-container-toolkit → `nvidia-ctk runtime configure --runtime=docker` → `systemctl restart docker`
+#   否則啟動會報「could not select device driver "nvidia" with capabilities: [[gpu]]」。
+#
+# 舊版 compose 不支援 deploy.resources 時，改用同層的 `gpus: all`（見檔末註解）。
+
+services:
+  orchestrator:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # 舊版 compose（不吃 deploy.resources）改用下面這行、並移除上面 deploy 區塊：
+    # gpus: all

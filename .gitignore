@@ -18,6 +18,9 @@ storage/_s000_test/
 # Local backup / scratch files
 *.bak-*
 
+# 啟用後的 GPU override（由 docker-compose.override.yml.example 複製而來；本機決定）
+docker-compose.override.yml
+
 # Claude Code local session files
 .claude/
 

@@ -18,18 +18,11 @@ services:
       - ./storage:/app/storage
       - ./dashboard:/app/dashboard
     command: uvicorn orchestrator.main:app --host 0.0.0.0 --port 3500
-    # GPU 監控（Bug C / D-026）：讓容器看得到宿主 GPU，使 hardware.py 的 nvidia-smi 取樣生效，
-    # 宿主 GPU 卡（util/VRAM/温度）與趨勢 GPU K 線才會點亮。
-    # 前置：宿主須先裝 nvidia-container-toolkit 並 `nvidia-ctk runtime configure --runtime=docker`、
-    # `systemctl restart docker`；否則本服務啟動會報「could not select device driver "nvidia"」。
-    # 舊版 compose 若不支援此 deploy 區塊，可改用同層的 `gpus: all`。
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    # GPU 預留（E-2/D-031）改為「可選」：主服務不帶 deploy.resources，未裝 nvidia-container-toolkit
+    # 的機器 `docker compose up -d` 也起得來（不再報 could not select device driver "nvidia"）。
+    # 要讓容器看得到宿主 GPU（hardware.py nvidia-smi 取樣、GPU K 線）：
+    #   cp docker-compose.override.yml.example docker-compose.override.yml
+    # compose 會自動合併 override，補上 deploy.resources / gpus: all。
 
   db:
     image: postgres:16-alpine
