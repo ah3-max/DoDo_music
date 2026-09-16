@@ -788,9 +788,13 @@ function buildImageCands(assets, jobId){
       <button class="tbtn" data-regen="${a.id}">${icon('i-regen')}重生</button>
       ${win?'':`<button class="tbtn" data-select="${a.id}">${icon('i-check')}設為冠軍</button>`}
     </div>`;
+    // G-13：角標顯示評審分數與家族角色（meta.score / meta.role）
+    const meta = a.meta||{};
+    const scoreTxt = (meta.score!=null) ? ` · ${(+meta.score).toFixed(1)}分` : '';
+    const roleTxt = (meta.role && meta.role!=='candidate' && meta.role!=='clip') ? ` · ${meta.role}` : '';
     // 真縮圖（串流原檔）；載入失敗（retention 已清）→ 移除 img，露出底圖佔位（D-C 容錯）
     const img = `<img loading="lazy" src="/api/jobs/${jobId}/assets/${a.id}/media" alt="candidate ${n}" onerror="this.remove()">`;
-    return `<div class="thumb ${win?'win':''} ${rej?'rej':''}" data-job="${jobId}">${img}${tag}<span class="cap">candidate ${n}</span>${regen}</div>`;
+    return `<div class="thumb ${win?'win':''} ${rej?'rej':''}" data-job="${jobId}">${img}${tag}<span class="cap">candidate ${n}${scoreTxt}${roleTxt}</span>${regen}</div>`;
   }).join('')+`</div>`;
 }
 
@@ -874,7 +878,9 @@ function _renderProgressHeader(job){
   $('#ps-id').textContent    = job.id;
   $('#ps-title').textContent = job.title;
   const isReady = job.status==='ready';
-  const stageTxt = isReady ? '7/7 · 完成待上傳' : (job.stage+1)+'/7 · '+STAGES[job.stage];
+  // G-05：階段夾界（stage 完成第6站後 +1 到 7，避免「8/7 · undefined」），與佇列列同一算法。
+  const stClamp = Math.max(0, Math.min(job.stage, 6));
+  const stageTxt = isReady ? '7/7 · 完成待上傳' : Math.min(job.stage+1,7)+'/7 · '+STAGES[stClamp];
   $('#ps-sum').innerHTML =
     `<b>${job.title}</b><span>${fmtLen(job.len)}</span>${badge(job)}`+
     `<span style="color:var(--n400)">階段 ${stageTxt}</span>`+
@@ -892,10 +898,15 @@ function _buildGateActions(job){
   const gate = _pendingGate(job);
   if(!gate) return '';
   const GATE_LABELS = {dna:'DNA 腳本審核', img:'選圖審核', music:'音樂審核', upload:'上傳前審核'};
+  // G-08：上傳前關的「退回」＝重新打包（不重生內容），加註說明避免誤解。
+  const uploadNote = gate==='upload'
+    ? `<span style="flex-basis:100%;font-size:11.5px;color:var(--n400)">此操作＝重新打包，不重生內容</span>`
+    : '';
   return `<span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
     <span style="font-size:12.5px;color:var(--wait-fg);">${icon('i-shield')} 等待審批：${GATE_LABELS[gate]||gate}</span>
     <button class="btn btn-primary" style="padding:6px 12px;font-size:12px" data-gate="${gate}" data-gate-act="approve" data-jobid="${job.id}">通過</button>
     <button class="btn btn-ghost"   style="padding:6px 12px;font-size:12px" data-gate="${gate}" data-gate-act="reject"  data-jobid="${job.id}">退回重做</button>
+    ${uploadNote}
   </span>`;
 }
 
@@ -955,13 +966,16 @@ async function renderCaptionsCard(id, job){
     const anchor=document.getElementById('ps-mediacard');
     anchor.parentNode.insertBefore(host, anchor.nextSibling);
   }
-  let caps={intro:'',outro:''};
-  try{ const {data}=await api('GET',`/api/jobs/${id}`); }catch(_){}
-  // captions 存在 DnaScript，透過 assets 拿不到；用 job 的預設提示（缺漏走後端 D3 預設）
+  // G-06：字卡存在 DnaScript，改打 GET /captions 取現值(caps)與後端解析預設(resolved)。
+  let caps={intro:'',outro:''}, resolved={intro:(job.title||id), outro:'Thanks for listening'};
+  try{
+    const {data}=await api('GET',`/api/jobs/${id}/captions`);
+    if(data){ caps=data.captions||caps; resolved=data.resolved||resolved; }
+  }catch(_){ /* 無 DNA(404)：字卡待生成，用預設 placeholder */ }
   host.innerHTML=`<p class="card-h">片頭 / 片尾字卡（S-027）</p>
     <div style="display:grid;gap:12px;max-width:520px">
-      <label style="font-size:13px">片頭字卡<input id="capIntro" class="fld" style="width:100%;margin-top:5px" placeholder="缺漏時預設＝任務標題「${job.title||id}」" value="${(job.captions&&job.captions.intro)||''}"></label>
-      <label style="font-size:13px">片尾字卡<input id="capOutro" class="fld" style="width:100%;margin-top:5px" placeholder="缺漏時預設＝Thanks for listening" value="${(job.captions&&job.captions.outro)||''}"></label>
+      <label style="font-size:13px">片頭字卡<input id="capIntro" class="fld" style="width:100%;margin-top:5px" placeholder="缺漏時預設＝「${resolved.intro||''}」" value="${caps.intro||''}"></label>
+      <label style="font-size:13px">片尾字卡<input id="capOutro" class="fld" style="width:100%;margin-top:5px" placeholder="缺漏時預設＝${resolved.outro||''}" value="${caps.outro||''}"></label>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn" id="capSave">儲存字卡</button>
         <button class="btn btn-primary" id="capRebuild">重組頭尾字卡</button>
@@ -973,7 +987,7 @@ async function renderCaptionsCard(id, job){
     catch(e){ flash('儲存失敗：'+e.message); }
   };
   document.getElementById('capRebuild').onclick=async ()=>{
-    try{ await api('POST',`/api/jobs/${id}/captions/rebuild`,{}); flash('已重組頭尾字卡'); }
+    try{ await api('POST',`/api/jobs/${id}/captions/rebuild`,{}); flash('已開始重組（背景處理，稍候刷新）'); }
     catch(e){ flash('重組失敗：'+e.message); }
   };
 }
@@ -1056,7 +1070,7 @@ function collectGates(){
 }
 
 // 06 迭代停損 ────────────────────────────────────────────────
-const LOOPS={selection:'選圖迴圈',nurturing:'育成迴圈',qc:'QC 迴圈'};
+const LOOPS={selection:'選圖迴圈',nurturing:'育成迴圈',qc:'QC 迴圈',dna:'DNA 迴圈'};
 async function renderStoploss(){
   const host=$('#view-stoploss'); let data;
   try{ ({data}=await api('GET','/api/config/stoploss')); }catch(e){ host.innerHTML=errCard('迭代停損',e.message); return; }
@@ -1375,10 +1389,14 @@ async function renderHardware(){
 async function renderResources(){
   const body=document.getElementById('res-body'); if(!body) return;
   let st; try{ ({data:st}=await api('GET','/api/resources/status')); }catch(e){ body.innerHTML=`<div class="note">讀取失敗：${e.message}</div>`; return; }
-  const limits=st.limits||{}, active=st.active||st.running||{};
-  const rows=Object.keys(limits).map(cls=>`
-    <div class="setrow"><div class="setlabel"><b>${cls}</b><span class="sub">執行中 ${(active[cls]!=null?active[cls]:(st.counts&&st.counts[cls])||0)}</span></div>
-      <div class="setctl"><input class="fld ninp res-in" type="number" min="1" max="16" data-cls="${cls}" value="${limits[cls]}"></div></div>`).join('');
+  // G-07：後端 active 是 list（{job_id,task_class,...}），非 dict；按 task_class 計數並列 job_id。
+  const limits=st.limits||{}, active=Array.isArray(st.active)?st.active:[];
+  const rows=Object.keys(limits).map(cls=>{
+    const running=active.filter(a=>a.task_class===cls);
+    const ids=running.map(a=>a.job_id).join(', ');
+    return `<div class="setrow"><div class="setlabel"><b>${cls}</b><span class="sub">執行中 ${running.length}${ids?`（${ids}）`:''}</span></div>
+      <div class="setctl"><input class="fld ninp res-in" type="number" min="1" max="16" data-cls="${cls}" value="${limits[cls]}"></div></div>`;
+  }).join('');
   body.innerHTML=`<div class="setlist">${rows}</div>
     <div style="margin-top:12px"><button class="btn" id="res-release">釋放全部（看門狗）</button></div>`;
   document.getElementById('res-release').onclick=async ()=>{
@@ -1399,16 +1417,16 @@ async function renderStorage(){
   try{ ({data}=await api('GET','/api/storage/libraries')); }catch(e){ host.innerHTML=errCard('儲存庫',e.message); return; }
   host.innerHTML=`
     <div class="phead"><div><h1>儲存庫</h1><p>可插拔儲存庫（Steam-Library 式）：本機/NAS/任意空間接上即用。依優先序遞補、近滿提示。</p></div></div>
-    <div class="card"><table style="width:100%;border-collapse:collapse;font-size:13px">
-      <thead><tr style="text-align:left;color:var(--n500)"><th style="padding:6px">標籤</th><th>路徑</th><th>優先</th><th>啟用</th><th>狀態</th><th>標記版</th><th></th></tr></thead>
+    <div class="card"><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:560px">
+      <thead><tr style="text-align:left;color:var(--n500)"><th style="padding:6px">標籤</th><th>路徑</th><th>優先</th><th>啟用</th><th>狀態</th><th>近滿%</th><th>標記版</th><th></th></tr></thead>
       <tbody>${(data||[]).map(l=>`<tr data-lib="${l.id}" style="border-top:1px solid var(--n200)">
         <td style="padding:8px 6px"><b>${l.label}</b></td>
         <td class="mono" style="font-size:12px">${l.root_path}</td>
         <td>${l.priority}</td>
         <td><label class="sw"><input type="checkbox" class="lib-active" ${l.is_active?'checked':''}><span class="track"></span></label></td>
-        <td>${l.status}</td><td>${l.marker_version}</td>
+        <td>${l.status}</td><td>${l.near_full_pct!=null?l.near_full_pct+'%':'—'}</td><td>${l.marker_version}</td>
         <td style="text-align:right"><button class="btn lib-verify">verify</button> <button class="btn lib-del">刪除</button></td>
-      </tr>`).join('')}</tbody></table></div>
+      </tr>`).join('')}</tbody></table></div></div>
     <div class="card"><p class="card-h">新增儲存庫</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
         <label style="font-size:13px">標籤<input id="lib-label" class="fld" style="display:block;margin-top:4px"></label>
