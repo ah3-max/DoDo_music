@@ -240,6 +240,7 @@ async def get_assets(job_id: str, db: AsyncSession = Depends(get_db)):
                 "is_winner": a.is_winner,
                 "is_rejected": a.is_rejected,
                 "status": a.status,
+                "meta": a.meta or {},        # G-13：縮圖角標顯示 score/role/family
             }
             for a in assets
         ]

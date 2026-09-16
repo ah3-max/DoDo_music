@@ -295,7 +295,12 @@ async def advance_job(job_id: str, db: AsyncSession) -> None:
 # ---------------------------------------------------------------------------
 
 def _reset_gate_stoploss(job_id: str, gate_key: str) -> None:
-    """該關通過/審批後清掉對應停損計數（in-memory，重啟即清空——現狀限制，見 dev-log）。"""
+    """該關通過/審批後清掉對應停損計數（in-memory）。
+
+    註（P-D 更新）：停損計數自階段三起已持久化到 `gate_state['_stoploss']`（容器重啟
+    不歸零，見 stoploss.hydrate/snapshot）；此處只清該 gate loop 的 in-memory 計數，
+    下次 snapshot 會把清除後的狀態寫回持久化層。error→queue 重試另由 patch_job 清整份
+    `_stoploss`（G-02）。"""
     from orchestrator.gates import GATE_LOOP
     from orchestrator.stoploss import get_stoploss_manager
     loop_type = GATE_LOOP.get(gate_key)

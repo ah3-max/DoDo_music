@@ -409,7 +409,7 @@ async def _llm_review_batch(
         "content": (
             f"以下是依 DNA 視覺風格生成的 {n} 張候選圖片（編號 0 到 {n-1}）。\n"
             f"DNA 視覺風格：{vs}\n"
-            "請依評分維度為每張評分並選冠軍，全部總分 < 6 時 winner_index 設 -1。\n"
+            f"請依評分維度為每張評分並選冠軍，全部總分 < {img_pass_score:g} 時 winner_index 設 -1。\n"
             "只輸出 reviewer 規範的 JSON（含 scores 陣列與 winner_index）。"
         ),
     }]
