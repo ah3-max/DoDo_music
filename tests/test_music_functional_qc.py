@@ -42,10 +42,10 @@ class _FakeStoploss:
         self.max_iter = max_iter
         self.ticks = 0
 
-    def tick(self, job_id, loop_type):
+    def tick(self, job_id, loop_type, scope=None):
         self.ticks += 1
 
-    async def check(self, job_id, loop_type, db):
+    async def check(self, job_id, loop_type, db, scope=None):
         return self.ticks < self.max_iter
 
 

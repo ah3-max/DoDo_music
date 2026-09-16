@@ -56,8 +56,8 @@ class _FakeComfy:
 
 class _FakeStoploss:
     def __init__(self, max_iter=99): self.max_iter = max_iter; self.ticks = 0
-    def tick(self, j, l): self.ticks += 1
-    async def check(self, j, l, db): return self.ticks < self.max_iter
+    def tick(self, j, l, scope=None): self.ticks += 1
+    async def check(self, j, l, db, scope=None): return self.ticks < self.max_iter
 
 
 _ROUTE = {"endpoint": "http://x", "workflow_json": {}}

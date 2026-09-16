@@ -122,6 +122,11 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
     music_prompt = _music_dna_to_prompt(music_dna)
     thresholds = await get_qc_thresholds(db)
 
+    # stage 進入時清「帶 scope 的子額度」（功能段 qc、育成 nurture），以「一次 stage
+    # 執行」為單位（Q4/G-01/G-03）；不清 gate 退回的累計計數（`job:qc` 等）。
+    stoploss = get_stoploss_manager()
+    stoploss.reset_scoped(job.id)
+
     # ── 4. 生候選 + QC ─────────────────────────────────────────
     cand_list: list[tuple[Asset, QcResult]] = []
     for i in range(MUSIC_CANDIDATES):
@@ -158,7 +163,6 @@ async def run_music_stage(job: VideoJob, db: AsyncSession) -> bool:
             cand_list.append((asset, qc))
 
     # ── 4b. 育成選錨點（S-021）：入圍候選各生變奏+延伸算家族一致性 ─────────────
-    stoploss = get_stoploss_manager()
     anchor_asset, anchor_qc = await _select_anchor_by_nurture(
         cand_list, music_dna, route, comfy, candidates_dir, thresholds, job, db, stoploss,
     )
@@ -472,8 +476,9 @@ async def _gen_functional_segment_qc(
     seg_thresholds["lufs_min"] = float(thresholds.get("lufs_min", -24.0)) + seg_offset
 
     while True:
-        stoploss.tick(job.id, "qc")
-        if not await stoploss.check(job.id, "qc", db):
+        # 每功能段各有獨立 qc 額度（scope=segment_type），不再三段共用一份（G-01）。
+        stoploss.tick(job.id, "qc", scope=segment_type)
+        if not await stoploss.check(job.id, "qc", db, scope=segment_type):
             raise StoplossExceeded("qc")
 
         # 每輪重生換 seed：破 ComfyUI 快取（否則重生回同一檔），並記進 meta（H-2）。
@@ -591,8 +596,8 @@ async def _select_anchor_by_nurture(
     best = None            # (asset, qc)
     best_score = -1.0
     for asset, qc in shortlist:
-        stoploss.tick(job.id, "nurturing")
-        if not await stoploss.check(job.id, "nurturing", db):
+        stoploss.tick(job.id, "nurturing", scope="nurture")
+        if not await stoploss.check(job.id, "nurturing", db, scope="nurture"):
             raise StoplossExceeded("nurturing")
 
         members_qc = []
