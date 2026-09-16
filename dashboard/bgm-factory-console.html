@@ -644,9 +644,11 @@ function renderQueue(){
             ? `<button class="ibtn go aq" data-act="folder" aria-label="開啟待上傳資料夾">${icon('i-folder')}</button>`
             : isAwaiting
               ? `<button class="ibtn go aq" data-act="view" aria-label="查看審批">${icon('i-shield')}</button>`
-              : job.status==='paused'
-                ? `<button class="ibtn aq" data-act="resume" aria-label="恢復任務">${icon('i-play')}</button>`
-                : `<button class="ibtn aq" data-act="pause"  aria-label="暫停任務">${icon('i-pause')}</button>`}
+              : job.status==='error'
+                ? `<button class="ibtn aq" data-act="retry" aria-label="重試（清停損計數）" title="重試（清停損計數）">${icon('i-regen')}</button>`
+                : job.status==='paused'
+                  ? `<button class="ibtn aq" data-act="resume" aria-label="恢復任務">${icon('i-play')}</button>`
+                  : `<button class="ibtn aq" data-act="pause"  aria-label="暫停任務">${icon('i-pause')}</button>`}
         </div>
       </div>
     </div>`;
@@ -692,6 +694,10 @@ $('#queue-list').addEventListener('click', async e=>{
       } else if(act==='resume'){
         await api('PATCH', `/api/jobs/${id}`, {status:'queue'});
         flash('已恢復', id);
+      } else if(act==='retry'){
+        // 錯誤任務重試：後端 error→queue 會一併清停損計數（G-02），否則重排即再撞上限
+        await api('PATCH', `/api/jobs/${id}`, {status:'queue'});
+        flash('已重試（清停損計數）', id);
       } else if(act==='folder'){
         const dir = jobs[i]?.project_dir || '';
         flash('待上傳資料夾：'+(dir||id));

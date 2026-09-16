@@ -202,7 +202,18 @@ async def patch_job(job_id: str, body: JobPatch, db: AsyncSession = Depends(get_
             raise HTTPException(status_code=422, detail={
                 "error": "invalid_status", "message": f"status 必須為 {allowed}"
             })
+        prev_status = job.status
         job.status = body.status
+        # G-02（P-A）：error→queue 視為操作者「重試」，一併清停損計數（記憶體＋持久化的
+        # gate_state['_stoploss']），否則重排後主迴圈一跑就再撞同一個上限、原地死。
+        # paused→queue（暫停後恢復）不清，維持既有累計。
+        if prev_status == "error" and body.status == "queue":
+            from orchestrator.stoploss import get_stoploss_manager
+            get_stoploss_manager().reset_job(job.id)
+            gs = dict(getattr(job, "gate_state", None) or {})
+            if gs.pop("_stoploss", None) is not None:
+                job.gate_state = gs        # 重指派才被 ORM 標 dirty
+            logger.info("AUDIT stoploss reset job=%s by operator (error→queue retry)", job.id)
 
     await db.commit()
     return {"data": _job_row(job)}
