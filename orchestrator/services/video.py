@@ -235,11 +235,14 @@ async def run_video_stage(job: VideoJob, db: AsyncSession) -> bool:
         )
         return False
 
-    # 取 DNA captions
+    # 取 DNA captions —— 缺漏時給預設（片頭=任務標題、片尾=致謝），與 rebuild 同一
+    # 解析（G-04：原本主流程只讀 captions.get("intro","")，D3 預設只在 rebuild 生效，
+    # 導致首跑成片無字卡）。
+    from orchestrator.services.captions import resolve_captions
     dna = await _get_dna(job, db)
-    captions = dna.captions if dna else {}
-    intro_text = (captions or {}).get("intro", "")
-    outro_text = (captions or {}).get("outro", "")
+    caps = resolve_captions(dna.captions if dna else None, job.title)
+    intro_text = caps["intro"]
+    outro_text = caps["outro"]
 
     # 組裝：字卡 + 循環底片 + 淡入淡出
     target_secs = job.length_target_min * 60

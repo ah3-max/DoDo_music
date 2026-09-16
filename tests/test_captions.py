@@ -73,7 +73,8 @@ async def test_rebuild_with_captions_happy(monkeypatch, tmp_path):
     async def _assemble(clip, secs, out, intro_text="", outro_text=""):
         seen["intro"] = intro_text; seen["outro"] = outro_text; return True
     async def _mix(v, a, o): return True
-    async def _pkg(j, d): return True
+    pkg_seen = {}
+    async def _pkg(j, d, notify=True): pkg_seen["notify"] = notify; return True
     monkeypatch.setattr("orchestrator.services.video._assemble_video", _assemble)
     monkeypatch.setattr("orchestrator.services.music._mix_audio_video", _mix)
     monkeypatch.setattr("orchestrator.services.packaging.run_package_stage", _pkg)
@@ -82,3 +83,4 @@ async def test_rebuild_with_captions_happy(monkeypatch, tmp_path):
     assert ok is True
     assert seen["intro"] == "hi" and seen["outro"] == "Thanks for listening"
     assert any(getattr(a, "is_winner", False) for a in db.added)
+    assert pkg_seen["notify"] is False        # G-09：重打包不重發通知

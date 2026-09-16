@@ -87,5 +87,5 @@ async def rebuild_with_captions(job: VideoJob, db: AsyncSession) -> bool:
     ))
     await db.commit()
 
-    # 重打包覆寫 ready/
-    return await run_package_stage(job, db)
+    # 重打包覆寫 ready/（G-09：不重發「待上傳」通知、cover winner 由 package 內去重）
+    return await run_package_stage(job, db, notify=False)

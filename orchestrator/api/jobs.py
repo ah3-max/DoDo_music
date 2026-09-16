@@ -216,6 +216,9 @@ async def patch_job(job_id: str, body: JobPatch, db: AsyncSession = Depends(get_
             logger.info("AUDIT stoploss reset job=%s by operator (error→queue retry)", job.id)
 
     await db.commit()
+    # G-14：commit 後屬性被 expire，_job_row 讀 created_at 等會觸發 async lazy load →
+    # MissingGreenlet 500（DB 其實已更新、UI 卻報失敗）。refresh 一次補齊。
+    await db.refresh(job)
     return {"data": _job_row(job)}
 
 
@@ -467,6 +470,25 @@ class CaptionsUpdate(BaseModel):
     outro: Optional[str] = None
 
 
+@router.get("/{job_id}/captions")
+async def get_captions(job_id: str, db: AsyncSession = Depends(get_db)):
+    """回字卡現值 `captions` 與解析後預設 `resolved`（進度頁字卡卡片；G-06）。
+
+    無 DNA → 404。前端顯示：現值填 `captions.*`，placeholder 用 `resolved.*`。
+    """
+    from orchestrator.models.db import DnaScript
+    from orchestrator.services.captions import resolve_captions
+    job = await _get_job_or_404(job_id, db)
+    dna = (await db.execute(
+        select(DnaScript).where(DnaScript.job_id == job_id)
+    )).scalar_one_or_none()
+    if not dna:
+        raise HTTPException(status_code=404, detail={
+            "error": "not_found", "message": "此任務尚無 DNA（字卡待生成後可編）"})
+    return {"data": {"captions": dna.captions or {},
+                     "resolved": resolve_captions(dna.captions, job.title)}}
+
+
 @router.patch("/{job_id}/captions")
 async def update_captions(
     job_id: str, body: CaptionsUpdate, db: AsyncSession = Depends(get_db)
@@ -493,19 +515,56 @@ async def update_captions(
 _CAPTIONS_REBUILD_ALLOWED = ("awaiting", "ready", "error")
 
 
-@router.post("/{job_id}/captions/rebuild")
-async def rebuild_captions(job_id: str, db: AsyncSession = Depends(get_db)):
-    """以原始 clip 重組頭尾字卡→重打包（cpu_light，不重生內容；D3 說明）。"""
+async def _rebuild_worker(job_id: str, prev_status: str):
+    """背景：字卡重組→重混音→重打包（cpu_light，不重生內容；G-09）。獨立 DB session。
+
+    完成後把暫時的 render 鎖狀態還原成 prev_status，供操作者再次重組或標上傳。
+    """
+    from orchestrator.models.session import AsyncSessionLocal
+    from orchestrator.resources import get_governor
     from orchestrator.services.captions import rebuild_with_captions
+
+    async with AsyncSessionLocal() as db:
+        job = (await db.execute(
+            select(VideoJob).where(VideoJob.id == job_id)
+        )).scalar_one_or_none()
+        if not job:
+            return
+        try:
+            governor = get_governor()
+            async with governor.acquire("cpu_light", job_id, timeout_secs=1800.0):
+                ok = await rebuild_with_captions(job, db)
+            if not ok:
+                logger.warning("rebuild worker: rebuild_with_captions 回 False job=%s", job_id)
+        except Exception:
+            logger.exception("rebuild worker 失敗 job=%s", job_id)
+        finally:
+            # 還原 render 鎖（重新取 job，避免前面例外後 session 狀態不明）
+            j2 = (await db.execute(
+                select(VideoJob).where(VideoJob.id == job_id)
+            )).scalar_one_or_none()
+            if j2 is not None and j2.status == "render":
+                j2.status = prev_status
+                await db.commit()
+
+
+@router.post("/{job_id}/captions/rebuild", status_code=202)
+async def rebuild_captions(job_id: str, db: AsyncSession = Depends(get_db)):
+    """字卡重組（背景 cpu_light，不重生內容；G-09/D3）。
+
+    60 分鐘片重編碼原本同步 await 會 HTTP 逾時、且未過 governor、每跑一次多一筆
+    cover winner 並重發通知。改為：立即回 202 + 背景 worker，render 中/重複呼叫回 409。
+    """
     job = await _get_job_or_404(job_id, db)
     if job.status not in _CAPTIONS_REBUILD_ALLOWED:
         raise HTTPException(status_code=409, detail={
-            "error": "conflict", "message": f"任務狀態 {job.status} 不可重組字卡"})
-    ok = await rebuild_with_captions(job, db)
-    if not ok:
-        raise HTTPException(status_code=422, detail={
-            "error": "rebuild_failed", "message": "字卡重組失敗（缺原始 clip 或組裝錯誤）"})
-    return {"data": {"id": job_id, "status": "rebuilt"}}
+            "error": "conflict", "message": f"任務狀態 {job.status} 不可重組字卡（render 中請稍候）"})
+    import asyncio
+    prev_status = job.status
+    job.status = "render"          # 上鎖：render 中→重複呼叫落入 409
+    await db.commit()
+    asyncio.create_task(_rebuild_worker(job_id, prev_status))
+    return {"data": {"id": job_id, "status": "rendering"}}
 
 
 @router.post("/{job_id}/uploaded")

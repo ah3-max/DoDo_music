@@ -182,6 +182,40 @@ async def test_video_stage_static_skips_comfy(db, tmp_path, monkeypatch):
     assert any("-loop" in a and "1" in a for a in ffmpeg_calls)
 
 
+@pytest.mark.asyncio
+async def test_video_stage_resolves_default_captions(db, tmp_path, monkeypatch):
+    """G-04：DNA 無字卡時主流程也套預設（intro=job.title、outro=致謝），不再空字卡。"""
+    lib = await seed_library(db, str(tmp_path / "lib"))
+    await seed_provider_and_roles(db)
+    await seed_all_routing(db)
+    proj = str(tmp_path / "proj")
+    os.makedirs(proj, exist_ok=True)
+    job = await make_job(db, lib.id, proj, captions={})       # 無字卡
+    job.stage = 3
+    await db.commit()
+
+    img_path = write_noise_png(str(tmp_path / "proj" / "candidates" / "winner.png"))
+    db.add(Asset(id=uid(), job_id=job.id, type="image", variant_index=0,
+                 path=img_path, is_winner=True, status="selected"))
+    await db.commit()
+
+    seen = {}
+
+    async def _cap_assemble(clip, secs, out, intro_text="", outro_text=""):
+        seen["intro"], seen["outro"] = intro_text, outro_text
+        open(out, "wb").close()
+        return True
+
+    install_service_fakes(monkeypatch, "orchestrator.services.video",
+                          comfy=FakeComfy(), llm=FakeLLM())
+    monkeypatch.setattr(V, "VIDEO_MODE", "static")
+    monkeypatch.setattr(V, "_assemble_video", _cap_assemble)
+
+    assert await V.run_video_stage(job, db) is True
+    assert seen["intro"] == job.title                    # 缺 intro → 任務標題
+    assert seen["outro"] == "Thanks for listening"       # 缺 outro → 固定致謝
+
+
 # ──────────────────────────────────────────────────────────────────────────
 # B1 — S-015/016 音樂製作 + 編排 + 音影合成（D1 修補後應能跑通）
 # ──────────────────────────────────────────────────────────────────────────

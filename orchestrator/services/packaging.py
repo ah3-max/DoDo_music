@@ -116,8 +116,11 @@ async def run_copy_stage(job: VideoJob, db: AsyncSession) -> bool:
 # Stage 6：打包
 # ─────────────────────────────────────────────────
 
-async def run_package_stage(job: VideoJob, db: AsyncSession) -> bool:
-    """Stage 6：生封面 + 整進 ready/ + 發通知。"""
+async def run_package_stage(job: VideoJob, db: AsyncSession, notify: bool = True) -> bool:
+    """Stage 6：生封面 + 整進 ready/ + 發通知。
+
+    notify：字卡重組（rebuild）等重打包情境傳 False，不重發「待上傳」通知（G-09）。
+    """
     # 取冠軍圖
     winner_img = (await db.execute(
         select(Asset).where(
@@ -172,7 +175,17 @@ async def run_package_stage(job: VideoJob, db: AsyncSession) -> bool:
     if os.path.exists(cover_path):
         shutil.copy2(cover_path, cover_ready_path)
 
-    # 寫 cover Asset
+    # 寫 cover Asset —— 先把既有 cover winner 降級（G-09：重打包多跑幾次原本會累積多筆
+    # cover winner，J-0008 曾達 5 筆；封面唯一 winner）。
+    existing_covers = (await db.execute(
+        select(Asset).where(
+            Asset.job_id == job.id, Asset.type == "cover",
+            Asset.is_winner.is_(True),
+        )
+    )).scalars().all()
+    for c in existing_covers:
+        c.is_winner = False
+        c.status = "candidate"
     db.add(Asset(
         id=str(uuid.uuid4()),
         job_id=job.id,
@@ -184,10 +197,11 @@ async def run_package_stage(job: VideoJob, db: AsyncSession) -> bool:
     ))
     await db.commit()
 
-    # 通知
-    await _notify(job)
+    # 通知（重打包不重發）
+    if notify:
+        await _notify(job)
 
-    logger.info("S-017 package done: job=%s ready=%s", job.id, ready_dir)
+    logger.info("S-017 package done: job=%s ready=%s notify=%s", job.id, ready_dir, notify)
     return True
 
 
